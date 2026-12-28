@@ -6,7 +6,7 @@ export function setup(ctx) {
  function el(tag,text){
    const x=document.createElement(tag);x.textContent=text;root.append(x);return x
  }
- el('strong','루미모리 연결 시험')
+ el('strong','루미모리 연결 시험 0.1.1')
  el('div','단일 계정 시험 환경 전용 · 모델 호출 없음 · 실제 채팅을 읽지 않아요.')
  const buttons=[]
  let timer

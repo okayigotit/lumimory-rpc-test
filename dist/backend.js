@@ -1,4 +1,4 @@
-// One in-flight envelope for this user-scoped worker. One test run at a time.
+// One in-flight envelope for this single-account probe. One test run at a time.
 const host=globalThis.spindle,pool=host.rpcPool,hub='lm_probe_hub',store=host.userStorage
 let active=null,tail=Promise.resolve(),busy=false
 function check(value,code){if(!value)throw Error(code)}
@@ -19,16 +19,28 @@ function call(op,space='a',value=null,id=crypto.randomUUID()){
  tail=task.catch(()=>{});return task
 }
 const ticket='rpc-probe-ticket.txt'
-async function suite(action,report){
+async function suite(action,report,user){
+ check(typeof user==='string'&&user.trim(),'NO_USER')
+ const saveTicket=async id=>{
+   await store.write(ticket,id,user)
+   check(await store.read(ticket,user)===id,'TICKET_WRITE_FAILED')
+ }
  if(action==='clear'){
    await call('clear')
-   if(await store.exists(ticket))await store.delete(ticket)
+   if(await store.exists(ticket,user))await store.delete(ticket,user)
    report('시험 기록 정리 완료');return
  }
  if(action==='resume'){
-   check(await store.exists(ticket),'NO_TICKET')
-   const key=await store.read(ticket)
+   const saved=await store.exists(ticket,user)?await store.read(ticket,user):null
    const job=await call('result')
+   if(saved===null){
+     check(job&&typeof job.id==='string'&&/^[a-f0-9-]{36}$/.test(job.id),'NO_TICKET_OR_JOB')
+     await saveTicket(job.id)
+     report('허브에서 접수 번호 복원 · 재시작 검증 전')
+     report(job.done?'새 시험은 3번으로 접수하세요.':'12초 후 4번을 다시 누르세요.')
+     return
+   }
+   const key=saved
    check(job?.id===key,'MISSING_JOB')
    if(!job.done){report('접수 확인 · 12초 후 다시 조회');return}
    const again=await call('submit','a',null,key)
@@ -48,7 +60,7 @@ async function suite(action,report){
    const id=crypto.randomUUID()
    const job=await call('submit','a',null,id)
    check(job?.id===id&&!job.done,'NOT_ACCEPTED')
-   await store.write(ticket,id)
+   await saveTicket(id)
    report('접수 완료 · 서버 재시작 후 복구 조회');return
  }
  check(action==='run','BAD_ACTION')
@@ -75,7 +87,7 @@ host.onFrontendMessage(async(m,user,sess)=>{
  if(!accountRpc){send('이 호스트는 계정별 Shared RPC를 제공하지 않아요. 시험을 중단했어요.',true,false);return}
  if(busy){send('이미 시험 중',true,false);return}
  busy=true
- try{await suite(m.action,line=>send(line));send('완료',true)}
+ try{await suite(m.action,line=>send(line),user);send('완료',true)}
  catch(e){send('확인 필요 · '+String(e).slice(0,160),true,false)}
  finally{busy=false}
 })
