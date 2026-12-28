@@ -21,6 +21,7 @@ function call(op,space='a',value=null,id=crypto.randomUUID()){
 const ticket='rpc-probe-ticket.txt'
 async function suite(action,report,user){
  check(typeof user==='string'&&user.trim(),'NO_USER')
+ if(action.endsWith('2'))return runStorage(action,user,report)
  const saveTicket=async id=>{
    await store.write(ticket,id,user)
    check(await store.read(ticket,user)===id,'TICKET_WRITE_FAILED')
@@ -82,12 +83,53 @@ async function suite(action,report,user){
  report('권한 없는 요청 거부 확인')
 }
 host.onFrontendMessage(async(m,user,sess)=>{
- if(!user||!m||!['run','slow','submit','resume','clear'].includes(m.action))return
+ if(!user||!m||!['run','slow','submit','resume','clear','prepare2','inspect2','clean2'].includes(m.action))return
  const send=(line,end=false,ok=true)=>host.sendToFrontend({probe:1,line,end,ok},user,sess?{frontendSessionId:sess}:undefined)
  if(!accountRpc){send('이 호스트는 계정별 Shared RPC를 제공하지 않아요. 시험을 중단했어요.',true,false);return}
  if(busy){send('이미 시험 중',true,false);return}
  busy=true
  try{await suite(m.action,line=>send(line),user);send('완료',true)}
- catch(e){send('확인 필요 · '+String(e).slice(0,160),true,false)}
+ catch(e){
+  const msg=String(e)
+  const hints={RESTART_REQUIRED:'아직 같은 허브입니다. 서버를 재시작한 후 6번을 눌러 주세요.',START_WITH_5:'먼저 5번을 실행하세요.',BAD_OP:'허브를 0.2.0으로 업데이트하세요.',UPDATE_HUB:'허브를 0.2.0으로 업데이트하세요.'}
+  const key=Object.keys(hints).find(k=>msg.includes(k))
+  send('확인 필요 · '+(key?hints[key]:msg.slice(0,160)),true,false)
+ }
  finally{busy=false}
 })
+
+const ticket2='rpc-probe-v2/ticket.json',temp2='rpc-probe-v2/ticket.tmp'
+async function runStorage(action,user,report){
+ const started=Date.now()
+ const info=await call('v2info')
+ check(info?.version==='0.2.0','UPDATE_HUB')
+ if(action==='clean2'){
+  check(await call('v2clear')===true,'CLEAR_FAILED')
+  for(const f of [ticket2,temp2])if(await store.exists(f,user))await store.delete(f,user)
+  report('02 시험 파일만 정리 완료');return
+ }
+ if(action==='prepare2'){
+  const run=crypto.randomUUID()
+  const data=JSON.stringify({run,previous:info.incarnation})
+  await store.write(temp2,data,user)
+  check(await store.read(temp2,user)===data,'TICKET_VERIFY')
+  await store.move(temp2,ticket2,user)
+  check(await store.read(ticket2,user)===data,'TICKET_MOVE')
+  const result=await call('v2prepare','a',null,run)
+  check(result.incarnation===info.incarnation,'WORKER_CHANGED')
+  report('두 공간 저장·수정·철회 확인 · 허브 파일 '+result.size+' B · '+(Date.now()-started)+' ms')
+  report('태블릿의 루미버스 서버를 재시작한 뒤 6번을 눌러 주세요.')
+  return
+ }
+ check(action==='inspect2','INVALID_PROBE')
+ check(await store.exists(ticket2,user),'START_WITH_5')
+ const files=await store.list('rpc-probe-v2',user)
+ check(files.includes('ticket.json'),'TICKET_LIST')
+ const {run,previous}=JSON.parse(await store.read(ticket2,user))
+ check(typeof previous==='string'&&typeof run==='string'&&/^[a-f0-9-]{36}$/.test(run),'BAD_TICKET')
+ check(info.incarnation!==previous,'RESTART_REQUIRED')
+ const result=await call('v2inspect','a',null,run)
+ check(info.incarnation===result.incarnation,'WORKER_CHANGED')
+ report('허브 재기동 확인 · A 철회 유지 · B 보존 · 미반영 파일 분리')
+ report('허브 파일 '+result.size+' B · 조회 '+(Date.now()-started)+' ms')
+}
