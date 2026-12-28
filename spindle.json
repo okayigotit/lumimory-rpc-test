@@ -1,7 +1,7 @@
 {
   "name": "루미모리 RPC 시험 hub",
   "identifier": "lm_probe_hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "Lumimory",
   "description": "합성 데이터 전용 통신 시험. 단일 계정 시험 환경 전용.",
   "entry_backend": "dist/backend.js",

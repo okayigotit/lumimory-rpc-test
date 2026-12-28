@@ -1,4 +1,4 @@
-// Synthetic fixtures only. Install in user scope. Never accepts user text or paths.
+// Synthetic fixtures only. Use only on a single-account test server. Never accepts user text or paths.
 const host=globalThis.spindle, pool=host.rpcPool, peer='lm_probe_client'
 const check=(x,s)=>{if(!x)throw Error(s)}
 const storage=host.userStorage, path='rpc-probe-v1.json'
@@ -7,6 +7,7 @@ async function operation(ctx){
   check(ctx.requesterExtensionId===peer && !ctx.effectivePermissions.length,'DENIED')
   const q=await pool.read(peer+'.offer')
   check(q && /^[a-f0-9-]{36}$/.test(q.id) && ['a','b'].includes(q.space),'BAD_REQUEST')
+  if(String(q.op).startsWith("v2"))return {id:q.id,value:await storageProbe(q)}
   const db=await storage.exists(path)?JSON.parse(await storage.read(path)):{v:1,rooms:{},job:null}
   check(db.v===1,'SCHEMA')
   const room=db.rooms[q.space]
@@ -41,3 +42,66 @@ if(accountRpc) pool.handle('late',async ctx=>{
  await new Promise(resolve=>setTimeout(resolve,11500))
  return 'late'
 },{requires:[]})
+
+// These fixed synthetic files exercise host APIs, never production records.
+const incarnation=crypto.randomUUID()
+const folder='rpc-probe-v2'
+const path2=file=>folder+'/'+file
+const expectedFiles=['a.json','b.json','a.tmp','b.tmp']
+async function checksum(data){
+ const bytes=new TextEncoder().encode(data)
+ const sum=await crypto.subtle.digest('SHA-256',bytes)
+ return Array.from(new Uint8Array(sum),n=>n.toString(16).padStart(2,'0')).join('')
+}
+async function sample(run,rev,word){
+ const body=JSON.stringify({run,rev,word})
+ return JSON.stringify({body,digest:await checksum(body)})
+}
+async function writeSample(room,text){
+ const tmp=path2(room+'.tmp'),dest=path2(room+'.json')
+ await storage.write(tmp,text)
+ check(await storage.read(tmp)===text,'WRITE_VERIFY')
+ await storage.move(tmp,dest)
+ check(!await storage.exists(tmp)&&await storage.read(dest)===text,'MOVE_VERIFY')
+}
+async function inspect(run){
+ const a=path2('a.json'),b=path2('b.json'),staged=path2('a.tmp')
+ check(await storage.read(a)===await sample(run,3,null),'A_REVIVAL')
+ check(await storage.read(b)===await sample(run,1,'atlas'),'B_CHANGED')
+ check(await storage.read(staged)===await sample(run,4,'pending'),'PENDING_CHANGED')
+ const found=await storage.list(folder)
+ const names=['a.json','b.json','a.tmp']
+ check(names.every(n=>found.includes(n)),'LIST_FAILED')
+ let size=0
+ for(const n of names){
+  const s=await storage.stat(path2(n))
+  check(Number.isSafeInteger(s.sizeBytes)&&s.sizeBytes>0,'STAT_FAILED')
+  size+=s.sizeBytes
+ }
+ return size
+}
+async function storageProbe(q){
+ const run=q.id
+ switch(q.op){
+  case 'v2info':return {version:'0.2.0',incarnation}
+  case 'v2prepare':{
+   await writeSample('a',await sample(run,1,'cup'))
+   await writeSample('b',await sample(run,1,'atlas'))
+   await writeSample('a',await sample(run,2,'tea'))
+   check(await storage.read(path2('b.json'))===await sample(run,1,'atlas'),'B_CHANGED')
+   await writeSample('a',await sample(run,3,null))
+   // Deliberately leave one unpublished file across the restart.
+   await storage.write(path2('a.tmp'),await sample(run,4,'pending'))
+   return {incarnation,size:await inspect(run)}
+  }
+  case 'v2inspect':return {incarnation,size:await inspect(run)}
+  case 'v2clear':
+   for(const name of expectedFiles){
+    const file=path2(name)
+    if(await storage.exists(file))await storage.delete(file)
+    check(!await storage.exists(file),'CLEAR_FAILED')
+   }
+   return true
+  default:throw Error('INVALID_PROBE')
+ }
+}
