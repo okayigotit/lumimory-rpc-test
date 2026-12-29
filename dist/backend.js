@@ -681,7 +681,24 @@ return {planGeneration,generationService}})()
 
 const official=new Map([['openai','https://api.openai.com/v1'],['google','https://generativelanguage.googleapis.com'],['openrouter','https://openrouter.ai/api/v1']])
 const require06=(v,code)=>{if(!v)throw Error(code)}
+
+function custom06(p){
+ const raw=p.api_url
+ if(typeof raw!=='string'||raw.length>2048||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9._~/-]*)?$/i.test(raw)
+    ||raw.split('/').some(x=>x==='.'||x==='..'))return
+ let dest
+ try{dest=new URL(raw)}catch{return}
+ if(!dest.hostname||dest.hostname.endsWith('.')||dest.port==='0')return
+ const model=p.model
+ if(typeof model!=='string'||!model||model.length>256||model.trim()!==model||
+    !/^[\p{L}\p{M}\p{N} ._:/+@()[\]~-]+$/u.test(model))return
+ if(dest.hostname==='api.openai.com'&&/gemini/i.test(model))return
+ const path=dest.pathname.replace(/\/+$/,'').replace(/\/chat\/completions$/,'').replace(/\/models$/,'')
+ const url=dest.origin+(/^\/(?:api\/)?v[0-9]+$/.test(path)||!path?path:'/…')+'/chat/completions'
+ return {id:p.id,provider:'custom',model,url,name:String(p.name||'custom').slice(0,90)}
+}
 function publicProfile(p){
+ if(p?.provider==='custom'&&typeof p.id==='string'&&p.id)return custom06(p)
  let url=official.get(p?.provider)
  if(p?.provider==='google_vertex'){
   const region=p.metadata?.vertex_region??'global'
@@ -742,7 +759,7 @@ async function resolve06(host,user,config){
   const view=publicProfile(p)
   require06(view&&view.id===r.id,'CONNECTION')
   const parameters=params06(p,r.route)
-  const version=await digest06([view,p.updated_at,p.metadata,parameters])
+  const version=await digest06(p.provider==="custom"?[view,p.api_url,p.updated_at,p.metadata,parameters]:[view,p.updated_at,p.metadata,parameters])
   picked.push({...view,version,parameters})
  }
  return picked
@@ -855,7 +872,7 @@ host.onFrontendMessage(async(m,user,session)=>{
    if(status?.phase==='running'&&!active.has(user))status.phase='unknown'
    if(action==='status')return send({kind:'status',status})
    const profiles=await host.connections.list(user)
-   return send({kind:'ready',excluded:profiles.filter(p=>!publicProfile(p)).map(p=>({name:String(p.name||p.provider).slice(0,90),reason:!p.has_api_key?'인증 정보 없음':p.provider==='openai'&&/(^|[/:])gemini[-.]/i.test(p.model)?'Gemini 모델과 OpenAI 공급자가 일치하지 않아요':!official.has(p.provider)&&p.provider!=='google_vertex'?'지원하지 않는 공급자':'모델 ID·기본 주소·리전 확인 필요'})),profiles:profiles.map(publicProfile).filter(Boolean),config:await load(cfgPath),status,sample})
+   return send({kind:'ready',excluded:profiles.filter(p=>!publicProfile(p)).map(p=>({name:String(p.name||p.provider).slice(0,90),reason:p.provider==='custom'?'Custom 주소와 모델 ID 확인 필요 · HTTPS 주소만 지원, 인증은 별도 필드 사용':!p.has_api_key?'인증 정보 없음':p.provider==='openai'&&/(^|[/:])gemini[-.]/i.test(p.model)?'Gemini 모델과 OpenAI 공급자가 일치하지 않아요':!official.has(p.provider)&&p.provider!=='google_vertex'?'지원하지 않는 공급자':'모델 ID·기본 주소·리전 확인 필요'})),profiles:profiles.map(publicProfile).filter(Boolean),config:await load(cfgPath),status,sample})
   }
   require06(!active.has(user)&&!busy.has(user),'BUSY')
   busy.add(user)
