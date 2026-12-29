@@ -145,9 +145,10 @@ const host=globalThis.spindle,plans=new Map(),busy=new Set()
 const docs=['유나는 비에 젖은 동생에게 마른 수건을 건넸다.','민호는 여분의 열쇠를 초록 화분 밑에 숨겼다.','소라는 기차표를 사고 승강장으로 향했다.']
 const qs=['젖은 옷을 닦으라고 챙겨 준 물건','집에 못 들어갈 때 쓸 비상용 잠금 해제 도구','열차를 타려고 준비한 사람']
 const rows=docs.map((text,i)=>({text,id:'ABC'[i],revision:1,eventAt:i,cues:[]}))
+class VectorIssue extends Error {}
 function norm(v){
  const n=Math.sqrt(v.reduce((s,x)=>s+x*x,0))
- if(!n||!Number.isFinite(n))throw Error('VECTOR')
+ if(!n||!Number.isFinite(n))throw new VectorIssue('벡터 크기가 0이거나 범위를 벗어났어요.')
  return v.map(x=>x/n)
 }
 function compare(vectors,queries,d){
@@ -162,8 +163,9 @@ function compare(vectors,queries,d){
 }
 function signature(c){return JSON.stringify([c.id,c.provider,c.name,c.model,c.dimensions,c.enabled,c.has_api_key])}
 function explain(e){
+ if(e instanceof VectorIssue)return e.message
  const t=String(e?.message)
- for(const [re,msg] of [[/disabled for this user/i,'계정의 임베딩 기능이 꺼져 있어요.'],[/permission/i,'확장의 임베딩 권한을 확인하세요.'],[/no api key/i,'이 연결에 키가 없어요.'],[/401|403/,'인증 또는 모델 사용 권한을 확인하세요.'],[/404/,'임베딩 주소와 모델 ID를 확인하세요.'],[/429/,'요청 한도 또는 잔액을 확인하세요.'],[/400/,'입력 형식 또는 차원 설정을 확인하세요.'],[/TIMEOUT|abort/i,'응답 시간이 초과됐어요.'],[/CHANGED/,'연결이 바뀌었어요. 다시 조회하세요.'],[/VECTOR|invalid vectors/i,'벡터 값이나 차원이 올바르지 않아요.'],[/PLAN/,'승인이 만료됐어요. 다시 조회하세요.']])if(re.test(t))return msg
+ for(const [re,msg] of [[/disabled for this user/i,'계정의 임베딩 기능이 꺼져 있어요.'],[/permission/i,'확장의 임베딩 권한을 확인하세요.'],[/no api key/i,'이 연결에 키가 없어요.'],[/401|403/,'인증 또는 모델 사용 권한을 확인하세요.'],[/404/,'임베딩 주소와 모델 ID를 확인하세요.'],[/429/,'요청 한도 또는 잔액을 확인하세요.'],[/400/,'입력 형식 또는 차원 설정을 확인하세요.'],[/TIMEOUT|abort/i,'응답 시간이 초과됐어요.'],[/CHANGED/,'연결이 바뀌었어요. 다시 조회하세요.'],[/invalid vectors/i,'루미버스가 응답 벡터를 거부했어요. 빈 값·길이 차이·숫자 오류 중 하나예요.'],[/PLAN/,'승인이 만료됐어요. 다시 조회하세요.']])if(re.test(t))return msg
  return '루미버스 임베딩 연결과 서버 상태를 확인하세요.'
 }
 host.onFrontendMessage(async(m,user,session)=>{
@@ -187,7 +189,7 @@ host.onFrontendMessage(async(m,user,session)=>{
   }
   if(!plan||plan.token!==m.token||plan.session!==session||plan.until<Date.now()||m.confirm!==true||!Number.isInteger(m.index)||!plan.items[m.index])throw Error('PLAN')
   const item=plan.items[m.index],start=Date.now()
-  let d
+  let d,warning=""
   async function embed(texts,input_type){
    const c=(await list()).find(x=>x.id===item.id)
    if(!c||signature(c)!==item.sig)throw Error('CHANGED')
@@ -199,13 +201,22 @@ host.onFrontendMessage(async(m,user,session)=>{
      new Promise((_,reject)=>{timer=setTimeout(()=>{ctrl.abort();reject(Error('TIMEOUT'))},30000)})])
    }finally{clearTimeout(timer)}
    if(result.connection_id!==c.id||result.model!==c.model)throw Error('CHANGED')
-   d??=result.dimensions
-   if(!Number.isInteger(d)||d<1||d>16384||result.dimensions!==d||(c.dimensions!=null&&c.dimensions!==d)||
-    !Array.isArray(result.embeddings)||result.embeddings.length!==texts.length)throw Error('VECTOR')
-   for(const v of result.embeddings){
-    if(!Array.isArray(v)||v.length!==d||!v.every(Number.isFinite))throw Error('VECTOR')
+   const size=result.dimensions,vs=result.embeddings
+   if(!Number.isInteger(size)||size<1||size>16384)throw new VectorIssue('응답 차원 정보가 없거나 허용 범위(1~16384)를 벗어났어요.')
+   if(!Array.isArray(vs))throw new VectorIssue('벡터 목록이 없어요.')
+   if(vs.length!==texts.length)throw new VectorIssue('요청 '+texts.length+'건 · 응답 '+vs.length+'건. 묶음 응답 수가 달라요.')
+   for(const [i,v] of vs.entries()){
+    const tag=(i+1)+'번 · '
+    if(!Array.isArray(v))throw new VectorIssue(tag+'벡터 배열이 없어요.')
+    if(v.length!==size)throw new VectorIssue(tag+'응답 표기 '+size+'차원 · 실제 '+v.length+'차원')
+    if(!v.every(Number.isFinite))throw new VectorIssue(tag+'숫자가 아닌 값이 있어요.')
     norm(v)
    }
+   if(d!==undefined&&d!==size)throw new VectorIssue('문서 '+d+'차원 · 질문 '+size+'차원이라 비교를 중단했어요.')
+   d=size
+   // This probe never persists vectors. Matching measured sizes suffice for local comparison.
+   if(Number.isInteger(c.dimensions)&&c.dimensions!==d)
+    warning='연결 설정 '+c.dimensions+'차원 · 실제 '+d+'차원. 이번 시험만 실제 값으로 비교했어요. 설정과 색인은 그대로예요.\n'
    return result.embeddings
   }
   phase='문서'
@@ -213,7 +224,7 @@ host.onFrontendMessage(async(m,user,session)=>{
   phase='질문'
   const queries=await embed(qs,'query')
   const report=compare(vectors,queries,d)
-  send({text:'연결 성공 · '+d+'차원 · '+(Date.now()-start)+' ms\n키워드 / Float32 / Int8 / 결합(Int8)\n'+report+'\n문서 벡터 원시 크기 '+(12*d)+' → '+(3*d)+' B\n호스트 요청 2회 · 실제 과금 미확인'})
+  send({text:warning+'연결 성공 · '+d+'차원 · '+(Date.now()-start)+' ms\n키워드 / Float32 / Int8 / 결합(Int8)\n'+report+'\n문서 벡터 원시 크기 '+(12*d)+' → '+(3*d)+' B\n호스트 요청 2회 · 실제 과금 미확인'})
  }catch(e){send({text:phase+' · '+explain(e)+(calls?'\n호스트 요청 '+calls+'회 · 과금 여부 미확인':'')})}
  finally{busy.delete(user)}
 })

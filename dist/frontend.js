@@ -10,7 +10,7 @@ export function setup(ctx){
   root.append(n)
   return n
  }
- add('strong','08-B · 한국어 의미 검색')
+ add('strong','08-B · 한국어 의미 검색 · 0.8.1')
  add('div','07 기억은 읽지 않아요. 연결 조회는 모델을 호출하지 않아요.')
  const list=add('button','1. 연결 조회'),pick=add('select')
  pick.setAttribute('aria-label','임베딩 연결')
