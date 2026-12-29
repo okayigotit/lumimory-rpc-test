@@ -1,12 +1,13 @@
+const longLab=false
 export function setup(ctx){
- const tab=ctx.ui.registerDrawerTab({id:'lm27lab06',title:'루미모리 06',shortName:'06 연결',keywords:['기억','생성','루미모리']})
+ const tab=ctx.ui.registerDrawerTab({id:longLab?'lm27lab07':'lm27lab06',title:longLab?'루미모리 07':'루미모리 06',shortName:longLab?'07 기억':'06 연결',keywords:['기억','생성','루미모리']})
  function el(parent,tag,text=''){
   const x=document.createElement(tag);x.textContent=text;parent.append(x);return x
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong','06 · 기억 모델 연결 · 0.6.4')
- el(root,'div','루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
+ el(root,'strong',longLab?'07 · 장문 기억과 검색 · 0.7.0':'06 · 기억 모델 연결 · 0.6.5')
+ el(root,'div',longLab?'직접 넣은 글만 사용해요. 승인한 글은 외부 모델에 전송되고 원문과 기억이 서버 계정에 저장돼요. 시험용 글로 시작하세요.':'루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
   x.style.cssText='font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:10px;padding:10px;width:100%;min-width:0;box-sizing:border-box'
@@ -19,10 +20,19 @@ export function setup(ctx){
  }
  const info=el(root,'div','연결을 확인하고 있어요.')
  info.setAttribute('role','status')
+ let source
+ if(longLab){
+  source=field(root,'시험 원문 · 빈 줄로 문단 구분 · 최대 24문단, 12,000자','textarea')
+  source.rows=9
+  source.placeholder='여기에 글을 붙여 넣거나 아래 예문을 사용하세요.'
+  source.oninput=reset
+  button(root,'빈칸에 시계탑 예문 넣기',()=>{if(!source.value.trim()){source.value=demo07;reset()}})
+ }
  const form=el(root,'div')
  const review=el(root,'div')
  const output=el(root,'div')
  output.style.whiteSpace='pre-wrap'
+ const shelf=longLab?shelfUI07(root,el,button,field,send):null
  let roles=[],fx,token=null,runId=null
  function reset(){review.replaceChildren();token=null}
  function amount(x){return x==null?'미확인':Number(x).toLocaleString('ko-KR',{maximumFractionDigits:6})+'원'}
@@ -60,7 +70,7 @@ export function setup(ctx){
   form.oninput=reset
   button(form,'설정 저장 및 전송 전 확인 · 무료',()=>{
    reset();info.textContent='설정을 확인하고 있어요.'
-   send('preview',{config:{roles:roles.map(f=>f()),fx:number(fx)}})
+   send('preview',{text:source?.value,config:{roles:roles.map(f=>f()),fx:number(fx)}})
   })
  }
  function status(s){
@@ -69,11 +79,17 @@ export function setup(ctx){
   runId=s.id
   const label={running:'진행 중',done:'생성 완료',failed:'생성 또는 검증 실패',cancelled:'취소됨',unknown:'결과·과금 미확인',reviewed:'확인 처리됨'}
   el(output,'strong',label[s.phase]??'상태 확인 필요')
+  if(s.http)el(output,'p','연결 응답 · HTTP '+s.http)
+  if(s.error)el(output,'p',({LIMIT:'출력 한도에 도달했어요.',FORMAT:'응답이 JSON 형식에 맞지 않아요.',COVERAGE:'영문과 한국어의 근거 수가 달라요.',KNOWLEDGE:'인지 범위를 확인하세요.',TIMEOUT:'처리 시간 초과',EMPTY:'빈 응답',SOURCE_REF:'출처 번호 불일치',CUES:'회상 단서 형식 확인 필요',GENERATION:'생성 결과를 확인할 수 없어요.'})[s.error]??s.error)
+  if(s.count)el(output,'p',s.count+'개 문단 저장 완료 · 아래에서 검색하세요.')
   if(s.en)el(output,'p',s.en)
   if(s.cues?.length)el(output,'p','회상 단서 · '+s.cues.join(' / '))
   if(s.ko)el(output,'p',s.ko)
   for(const [i,b] of (s.bills??[]).entries()){
-   el(output,'p',(i+1)+'차 · '+s.models[i]+' · '+(b.total??'?')+' 토큰 · '+b.ms+' ms\n단가 계산 '+amount(b.calculated)+' · 보고 비용 '+amount(b.krw)+(b.usd==null?'':' (USD '+b.usd+(s.fx?' · 환율 '+s.fx:'')+')'))
+   const gap=b.input!=null&&b.output!=null&&b.total!=null?b.total-b.input-b.output:null
+   el(output,'p',(i+1)+'차 · '+s.models[i]+' · '+(b.total??'?')+' 토큰 · '+b.ms+' ms\n입력 '+(b.input??'?')+' · 출력 '+(b.output??'?')+' · 추론 '+(b.reasoning??'?')+' · 캐시 '+(b.cached??'?')+'\n기본 단가 추정 '+amount(gap===0?b.calculated:null)+' · 보고 비용 '+amount(b.krw)+(b.usd==null?'':' (USD '+b.usd+(s.fx?' · 환율 '+s.fx:'')+')'))
+   if(gap)el(output,'div','합계와 입력·출력의 차이 '+gap+' 토큰 · 단가 계산 보류')
+   if(b.cached||b.reasoning)el(output,'div','추론·캐시는 별도 합산하지 않으며 캐시 할인은 적용하지 않아요.')
   }
   if(s.phase==='running')button(output,'진행 중단 요청',()=>send('cancel',{id:s.id}))
   if(s.phase==='unknown'){
@@ -81,25 +97,27 @@ export function setup(ctx){
    button(output,'이용 내역 확인함 · 잠금 해제만',()=>send('ack',{id:s.id,confirm:true}))
   }
  }
- const errors={RATE:'단가와 환율을 확인해 주세요.',CONNECTION:'두 연결을 선택하고 유효한지 확인하세요.',ROUTE:'OpenRouter 공급자 ID를 입력하세요.',ROUTING_CONFLICT:'연결의 공급자 경로가 고정 설정과 충돌해요.',CHANGED:'연결이 바뀌었어요. 다시 확인하세요.',PREVIEW:'미리보기가 만료됐어요. 설정을 다시 확인하세요.',BUSY:'이미 진행 중이에요.',PENDING:'이전 요청의 과금을 먼저 확인하세요.',STORAGE:'저장 확인에 실패했어요.',HOST:'루미버스의 생성 권한과 연결 상태를 확인하세요.'}
+ const errors={RANGE:'원문 분량이나 검색 범위를 확인하세요.',STALE:'판본이 바뀌었어요. 묶음을 다시 여세요.',LOCKED:'잠긴 기억이에요.',FULL:'시험 저장소 한도에 도달했어요.',INVALID_TEXT:'변경한 영문을 확인하세요.',RATE:'단가와 환율을 확인해 주세요.',CONNECTION:'두 연결을 선택하고 유효한지 확인하세요.',ROUTE:'OpenRouter 공급자 ID를 입력하세요.',ROUTING_CONFLICT:'연결의 공급자 경로가 고정 설정과 충돌해요.',CHANGED:'연결이 바뀌었어요. 다시 확인하세요.',PREVIEW:'미리보기가 만료됐어요. 설정을 다시 확인하세요.',BUSY:'이미 진행 중이에요.',PENDING:'이전 요청의 과금을 먼저 확인하세요.',STORAGE:'저장 확인에 실패했어요.',HOST:'루미버스의 생성 권한과 연결 상태를 확인하세요.'}
  const off=ctx.onBackendMessage(m=>{
   if(!m?.lm06)return
-  if(m.kind==='ready'){show(m);status(m.status)}
+  if(m.kind==='ready'){show(m);status(m.status);if(longLab)send('shelf')}
+  if(longLab&&['hits','shelf'].includes(m.kind))shelf(m)
   if(m.kind==='preview'){
+   if(longLab&&source.value!==m.sample){reset();info.textContent='원문이 바뀌었어요. 다시 확인하세요.';return}
    reset();token=m.token;info.textContent='설정 저장 완료 · 모델 호출 0회'
    review.style.whiteSpace='pre-wrap'
-   el(review,'strong','고정 예문 · 전송 전 확인')
+   el(review,'strong',longLab?m.count+'문단 · 전송할 내용':'고정 예문 · 전송 전 확인')
    el(review,'p',m.resume?'저장된 영문 정본을 사용해 2차만 재시도합니다.\n'+m.resume:m.sample)
-   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.name+' · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+'\n예상 '+amount(r.estimate))
+   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.name+' · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+(longLab?'':'\n예상 '+amount(r.estimate)))
    if(m.roles.some((r,i)=>r.provider==='custom'&&!r.delegated&&(!m.resume||i===1)))
     el(review,'p','Custom · 위 프록시 주소와 모델을 확인하세요. …는 숨긴 경로예요. 프록시 내부의 최종 모델과 요금은 제공처에서 확인하세요.')
-   el(review,'p',m.resume?'예상 입력 1,000 토큰, 출력 768 토큰 설정. 예상액은 청구 상한이 아니에요.':'1차에 예문, 2차에 영문 결과와 독자 번호·시점을 각각 지시문과 함께 전송해요. 입력 400 / 1,000 토큰 가정, 출력 각 768 토큰 설정. 예상액은 청구 상한이 아니에요.')
+   el(review,'p',longLab?'이번 승인으로 최대 '+(m.resume?1:2)+'회 모델을 호출해요. 단계별 출력 한도 '+m.maxTokens+' 토큰 · 요금은 프록시 기준이며 청구 상한은 없어요. 2차에는 영문 정본과 소유자 번호·문단 시점을 보내요.':m.resume?'예상 입력 1,000 토큰, 출력 768 토큰 설정. 예상액은 청구 상한이 아니에요.':'1차에 예문, 2차에 영문 결과와 독자 번호·시점을 각각 지시문과 함께 전송해요. 입력 400 / 1,000 토큰 가정, 출력 각 768 토큰 설정. 예상액은 청구 상한이 아니에요.')
    let hostCheck
    if(m.roles.some(r=>r.delegated)){
-    el(review,'p','06에서 목적지와 HTTPS 여부를 검증할 수 없어요. 루미버스에서 같은 이름과 모델의 저장 주소를 확인하세요. 주소가 비어 있거나 모르는 연결이면 중단하세요.')
+    el(review,'p','확장에서 목적지와 HTTPS 여부를 검증할 수 없어요. 루미버스에서 같은 이름과 모델의 저장 주소를 확인하세요. 주소가 비어 있거나 모르는 연결이면 중단하세요.')
     const hostLabel=el(review,'label')
     hostCheck=el(hostLabel,'input');hostCheck.type='checkbox'
-    el(hostLabel,'span',' 저장된 HTTPS 프록시를 직접 확인했고, 해당 연결로 예문 전송을 허용합니다.')
+    el(hostLabel,'span',' 저장된 HTTPS 프록시를 직접 확인했고, 해당 연결로 표시된 내용 전송을 허용합니다.')
    }
    const label=el(review,'label'),check=el(label,'input');check.type='checkbox'
    el(label,'span',' 외부 전송과 과금 가능성에 동의합니다.')
@@ -112,7 +130,7 @@ export function setup(ctx){
   }
   if(m.kind==='accepted'){info.textContent='접수 완료';status({phase:'running',id:m.id})}
   if(m.kind==='progress')info.textContent=m.step+'차 생성 중…'
-  if(m.kind==='status'){info.textContent=m.status?'최근 요청 상태':'요청 기록이 없어요.';status(m.status)}
+  if(m.kind==='status'){if(longLab&&m.status?.phase==='done')send('shelf');info.textContent=m.status?'최근 요청 상태':'요청 기록이 없어요.';status(m.status)}
   if(m.kind==='error'){info.textContent=errors[m.code]??'확인 필요 · '+m.code}
  })
  button(root,'최근 결과 조회 · 무료',()=>send('status'))

@@ -1,4 +1,5 @@
 "use strict"
+const longLab=false
 const {createHub}=(()=>{
 
                                                                                                    
@@ -829,18 +830,21 @@ function amount06(r,input,output){
 function bill06(p,usage,r,fx){
  const raw=usage?.provider_raw
  const token=(...ns)=>ns.find(n=>Number.isSafeInteger(n)&&n>=0)??null
- const input=token(usage?.prompt_tokens,raw?.prompt_tokens,raw?.input_tokens)
- const output=token(usage?.completion_tokens,raw?.completion_tokens,raw?.output_tokens)
- const total=token(usage?.total_tokens,input===null||output===null?null:input+output)
+ const input=token(usage?.prompt_tokens,raw?.prompt_tokens,raw?.input_tokens,raw?.promptTokenCount)
+ const output=token(usage?.completion_tokens,raw?.completion_tokens,raw?.output_tokens,raw?.candidatesTokenCount)
+ const total=token(usage?.total_tokens,raw?.total_tokens,raw?.totalTokenCount,input===null||output===null?null:input+output)
+ const reasoning=token(raw?.completion_tokens_details?.reasoning_tokens,raw?.output_tokens_details?.reasoning_tokens,raw?.thoughtsTokenCount,usage?.reasoning_tokens)
+ const cached=token(raw?.prompt_tokens_details?.cached_tokens,raw?.input_tokens_details?.cached_tokens,raw?.cachedContentTokenCount,usage?.cached_tokens)
+ const gap=input===null||output===null||total===null?null:total-input-output
  const cost=raw?.cost??usage?.cost
  const usd=p.provider==='openrouter'&&Number.isFinite(cost)&&cost>=0?cost:null
- return {total,input,output,usd,krw:usd!==null&&fx!==null?usd*fx:null,calculated:amount06(r,input,output)}
+ return {total,input,output,reasoning,cached,gap,usd,krw:usd!==null&&fx!==null?usd*fx:null,calculated:gap===0?amount06(r,input,output):null}
 }
 
 const host=globalThis.spindle,active=new Map(),previews=new Map(),busy=new Set()
 const sample='During the rain, Mira hid a spare key beneath the green pot. Only Mira saw it. She promised to move it before noon.'
-const cfgPath='lm06/config.json',statusPath='lm06/latest.json'
-const safeCodes=new Set(['RATE','CONNECTION','ROUTE','ROUTING_CONFLICT','CHANGED','PREVIEW','BUSY','STORAGE','PENDING','NO_USER','APPROVAL'])
+const baseLab=longLab?'lm07/':'lm06/',cfgPath=baseLab+'config.json',statusPath=baseLab+'latest.json'
+const safeCodes=new Set(['RATE','CONNECTION','ROUTE','ROUTING_CONFLICT','CHANGED','PREVIEW','BUSY','STORAGE','PENDING','NO_USER','APPROVAL','RANGE','FORMAT','STALE','LOCKED','FULL','EMPTY','COVERAGE','KNOWLEDGE','SOURCE_REF','TIMEOUT','LIMIT','CUES','EVIDENCE_REF','READERS','INVALID_TEXT','PARAGRAPHS','ORDER','UNEXPECTED_FIELD','BILLING'])
 function storage06(user){
  const db=host.userStorage
  const store={read:p=>db.read(p,user),exists:p=>db.exists(p,user),write:(p,v)=>db.write(p,v,user),
@@ -855,14 +859,15 @@ function storage06(user){
  return {store,load,save}
 }
 async function execute06(user,job,signal,send){
- const {store,save}=storage06(user)
+ const {store,save,load}=storage06(user)
  const {config,picked,token,resume}=job
- const scope={account:user,extension:'lm27_lab06',space:'sample',branch:'root'}
- const source={scope,block:token,generation:1,cutoff:1,permissionVersion:job.version,
-  readers:['Mira'],segments:[{ref:'sample',text:sample,at:1,known:[{reader:'Mira',at:1}]}],
+ const scope=longLab?access07(user,'root').scope:{account:user,extension:'lm27_lab06',space:'sample',branch:'root'}
+ const segments=longLab?split07(job.text):null
+ const source={scope,block:token,generation:1,cutoff:segments?.length??1,permissionVersion:job.version,
+  readers:longLab?['owner']:['Mira'],segments:segments??[{ref:'sample',text:sample,at:1,known:[{reader:'Mira',at:1}]}],
   binding:picked.map(p=>({connection:p.id,model:p.model}))}
  const plan=await planGeneration(source)
- const hub=durableHub(store,async()=>({scope,read:true,write:true,readers:['Mira'],cutoff:1}))
+ const hub=durableHub(store,async()=>({scope,read:true,write:true,readers:source.readers,cutoff:source.cutoff}))
  const run=generationService(store,hub)
  const status={phase:'running',id:token,version:job.version,models:picked.map(p=>p.model),
   bills:resume?[resume.bills[0]]:[],steps:resume?['received']:[],fx:config.fx}
@@ -878,44 +883,58 @@ async function execute06(user,job,signal,send){
   current:async()=>source,approve:async step=>{await check(step)},
   generate:async({step,system,data,signal:stageSignal})=>{
    require06(step===status.steps.length+1&&step<=2&&(!resume||step===2),'APPROVAL')
+   const p=await check(step)
+   stageSignal.throwIfAborted()
    status.steps.push('pending')
    await save(statusPath,status)
    send({kind:'progress',step})
-   const p=await check(step)
    stageSignal.throwIfAborted()
    const began=Date.now()
-   const result=await host.generate.raw({userId:user,connection_id:p.id,model:p.model,
-    messages:[{role:'system',content:system},{role:'user',content:data}],parameters:p.parameters,signal:stageSignal})
+   if(longLab)system=instructions07(step)
+   let result
+   try{result=await host.generate.raw({userId:user,connection_id:p.id,model:p.model,
+    messages:[{role:'system',content:system},{role:'user',content:data}],parameters:longLab?{...p.parameters,max_tokens:job.maxTokens}:p.parameters,signal:stageSignal})}catch(err){
+    const code=Number(err?.status??err?.statusCode??String(err?.message).match(/\b(400|401|403|404|408|429|5[0-9]{2})\b/)?.[1])
+    if(Number.isInteger(code)&&code>=400&&code<=599)status.http=code
+    throw err
+   }
    stageSignal.throwIfAborted()
    const bill=bill06(p,result.usage,config.roles[step-1],config.fx)
    status.bills.push({...bill,ms:Date.now()-began})
    status.steps[step-1]='received'
    await save(statusPath,status)
    const text=typeof result.content==='string'?result.content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''):''
-   return {content:['length','MAX_TOKENS'].includes(result.finish_reason)?'':text,tokens:bill.total,costKRW:bill.krw}
+   if(['length','MAX_TOKENS'].includes(result.finish_reason))throw Error('LIMIT')
+   if(!text)throw Error('EMPTY')
+   if(longLab)check07(text,step,segments.length)
+   return {content:text,tokens:bill.total,costKRW:bill.krw}
   }
  }
  await save(statusPath,status)
  send({kind:'accepted',id:token})
  try{
-  const result=await run(plan.id,hooks,{signal,timeoutMs:90000,retry:resume?2:undefined})
+  const result=await run(plan.id,hooks,{signal,timeoutMs:longLab?180000:90000,retry:resume?2:undefined,acknowledgeUnknown:!!resume})
+  if(longLab){
+   await append07(user,load,save,source,result)
+   status.count=result.units.length
+  }
   status.phase='done'
-  status.en=result.paragraphs[0].en
+  if(!longLab){status.en=result.paragraphs[0].en
   status.cues=result.paragraphs[0].cues
-  status.ko=result.units[0].ko
+  status.ko=result.units[0].ko}
  }catch(e){
   status.phase=status.steps.includes('pending')?'unknown':signal.aborted?'cancelled':'failed'
-  status.error=safeCodes.has(e.message)?e.message:'GENERATION'
+  status.error=safeCodes.has(e?.message)?e.message:e instanceof SyntaxError?'FORMAT':'GENERATION'
   try{
    const draft=await run(plan.id,hooks,{inspectOnly:true})
-   if(draft.paragraphs){status.en=draft.paragraphs[0].en;status.cues=draft.paragraphs[0].cues}
+   if(draft.paragraphs&&!draft.units){status.en=longLab?draft.paragraphs.map(p=>p.en).join('\n'):draft.paragraphs[0].en;status.cues=draft.paragraphs[0].cues}
   }catch{}
  }
  await save(statusPath,status)
- send({kind:'status',status})
+ return status
 }
 host.onFrontendMessage(async(m,user,session)=>{
- if(typeof user!=='string'||!user.trim()||!m||!['load','preview','start','status','cancel','ack'].includes(m.action))return
+ if(typeof user!=='string'||!user.trim()||!m||!['load','preview','start','status','cancel','ack',...(longLab?libraryActions:[])].includes(m.action))return
  const send=data=>host.sendToFrontend({lm06:true,...data},user,session?{frontendSessionId:session}:undefined)
  const {load,save}=storage06(user)
  const action=m.action
@@ -930,11 +949,13 @@ host.onFrontendMessage(async(m,user,session)=>{
    if(status?.phase==='running'&&!active.has(user))status.phase='unknown'
    if(action==='status')return send({kind:'status',status})
    const profiles=await host.connections.list(user)
-   return send({kind:'ready',...await profileList06(profiles,host,user),config:await load(cfgPath),status,sample})
+   return send({kind:'ready',...await profileList06(profiles,host,user),config:await load(cfgPath),status})
   }
   require06(!active.has(user)&&!busy.has(user),'BUSY')
   busy.add(user)
+  let finished
   try{
+   if(longLab&&libraryActions.includes(action))return send(await shelf07(user,m,load,save))
    const last=await load(statusPath)
    if(action==='ack'){
     require06(last&&['unknown','running'].includes(last.phase)&&m.id===last.id&&m.confirm===true,'APPROVAL')
@@ -947,23 +968,28 @@ host.onFrontendMessage(async(m,user,session)=>{
     previews.delete(user)
     const config=options06(m.config)
     const picked=await resolve06(host,user,config)
-    const token=crypto.randomUUID(),version=await digest06([config,picked,sample])
+    const text=longLab?m.text:sample
+    const count=longLab?split07(text).length:1
+    if(longLab)require06((await read07(load)).heads.length<32,'FULL')
+    const maxTokens=longLab?Math.min(8192,Math.max(1536,Math.ceil(text.length/2)+count*120)):768
+    const token=crypto.randomUUID(),version=await digest06([config,picked,text])
     await save(cfgPath,config)
-    const resume=last?.en&&last.phase!=='done'&&last.version===version&&last.bills?.[0]?last:null
-    previews.set(user,{token,config,picked,version,resume,session,expires:Date.now()+300000})
-    return send({kind:'preview',token,sample,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
-     estimate:amount06(config.roles[i],i===0?400:1000,768)}))})
+    const resume=last?.en&&['failed','reviewed','cancelled'].includes(last.phase)&&last.version===version&&last.bills?.[0]?last:null
+    previews.set(user,{token,config,picked,version,resume,session,text,maxTokens,expires:Date.now()+300000})
+    return send({kind:'preview',token,sample:text,count,maxTokens,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
+     estimate:longLab?null:amount06(config.roles[i],i===0?400:1000,768)}))})
    }
    const plan=previews.get(user)
    require06(plan&&plan.token===m.token&&plan.session===session&&Date.now()<plan.expires&&m.confirm===true,'PREVIEW')
    if(plan.picked.some(p=>p.delegated))require06(m.confirmHost===true,'APPROVAL')
    previews.delete(user)
-   require06(await digest06([plan.config,await resolve06(host,user,plan.config),sample])===plan.version,'CHANGED')
+   require06(await digest06([plan.config,await resolve06(host,user,plan.config),plan.text])===plan.version,'CHANGED')
    if(plan.resume)plan.token=plan.resume.id
    const controller=new AbortController()
    active.set(user,{controller,token:plan.token})
-   try{await execute06(user,plan,controller.signal,send)}
+   try{finished=await execute06(user,plan,controller.signal,send)}
    finally{active.delete(user)}
   }finally{busy.delete(user)}
+  if(finished)send({kind:'status',status:finished})
  }catch(e){send({kind:'error',code:safeCodes.has(e?.message)?e.message:'HOST'})}
 })
