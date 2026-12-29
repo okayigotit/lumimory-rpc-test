@@ -10,13 +10,13 @@ export function setup(ctx){
   root.append(n)
   return n
  }
- add('strong','08-B · 한국어 의미 검색 · 0.8.1')
+ add('strong','08-B · 한국어 의미 검색 · 0.8.2 · 단건')
  add('div','07 기억은 읽지 않아요. 연결 조회는 모델을 호출하지 않아요.')
  const list=add('button','1. 연결 조회'),pick=add('select')
  pick.setAttribute('aria-label','임베딩 연결')
  const preview=add('div'),label=add('label'),check=document.createElement('input')
  check.type='checkbox'
- label.append(check,document.createTextNode(' 위 예문과 질문 6개를 선택한 연결로 전송할게요. 호스트 요청 2회이며 분할 처리에 따라 비용이 발생할 수 있어요.'))
+ label.append(check,document.createTextNode(' 위 예문과 질문 6개를 선택한 연결로 전송할게요. 한 번에 한 문장씩 최대 6회 요청하며 비용이 발생할 수 있어요. 실패하면 즉시 멈춰요.'))
  const run=add('button','2. 의미 검색 시험'),status=add('div')
  status.setAttribute('role','status')
  preview.style.whiteSpace=status.style.whiteSpace='pre-wrap'
@@ -34,11 +34,11 @@ export function setup(ctx){
   reset()
   list.disabled=true
   status.textContent=data.action==='list'?'연결 조회 중…':'문서와 질문을 비교하고 있어요…'
-  timer=setTimeout(()=>{status.textContent='응답이 지연돼요. 실행을 요청했다면 과금 여부를 먼저 확인하세요.';list.disabled=false},90000)
+  timer=setTimeout(()=>{status.textContent='응답이 지연돼요. 실행을 요청했다면 과금 여부를 먼저 확인하세요.';list.disabled=false},210000)
   ctx.sendToBackend(data)
  }
  list.onclick=()=>submit({action:'list'})
- run.onclick=()=>{if(token&&check.checked)submit({action:'run',token,index:pick.selectedIndex,confirm:true})}
+ run.onclick=()=>{if(token&&check.checked)submit({action:'run',token,index:pick.selectedIndex,confirm:true,mode:'single6'})}
  const off=ctx.onBackendMessage(m=>{
   if(!m?.lm08)return
   clearTimeout(timer)

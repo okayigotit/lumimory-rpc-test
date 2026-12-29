@@ -164,9 +164,19 @@ function compare(vectors,queries,d){
 function signature(c){return JSON.stringify([c.id,c.provider,c.name,c.model,c.dimensions,c.enabled,c.has_api_key])}
 function explain(e){
  if(e instanceof VectorIssue)return e.message
- const t=String(e?.message)
+ const t=String(e?.message??e)
+ const count=/returned (\d{1,5}) vectors?, expected (\d{1,5})/i.exec(t)
+ if(count)return '응답 수 불일치 · 요청 '+count[2]+'건 / 응답 '+count[1]+'건'
+ if(/no embedding vector|missing embedding|empty vector/i.test(t))return '응답에서 벡터를 찾지 못했어요.'
+ if(/unrecognized embedding|unexpected token|invalid json/i.test(t))return '응답 형식이 호환되지 않아요.'
+ if(/embedding connection not found|connection is disabled/i.test(t))return '저장된 연결을 찾을 수 없거나 비활성 상태예요.'
+ if(/fetch failed|failed to fetch|ECONN|ENOTFOUND|socket|network error/i.test(t))return '네트워크 연결이 실패했어요.'
+ const status=/(?:HTTP(?: status)?|status(?: code)?|error)[: ]+([45]\d\d)\b/i.exec(t)
+ if(status)return 'HTTP '+status[1]+' 응답'
+ if(/embedding provider returned an error/i.test(t))return '제공자가 오류 응답을 보냈어요.'
+
  for(const [re,msg] of [[/disabled for this user/i,'계정의 임베딩 기능이 꺼져 있어요.'],[/permission/i,'확장의 임베딩 권한을 확인하세요.'],[/no api key/i,'이 연결에 키가 없어요.'],[/401|403/,'인증 또는 모델 사용 권한을 확인하세요.'],[/404/,'임베딩 주소와 모델 ID를 확인하세요.'],[/429/,'요청 한도 또는 잔액을 확인하세요.'],[/400/,'입력 형식 또는 차원 설정을 확인하세요.'],[/TIMEOUT|abort/i,'응답 시간이 초과됐어요.'],[/CHANGED/,'연결이 바뀌었어요. 다시 조회하세요.'],[/invalid vectors/i,'루미버스가 응답 벡터를 거부했어요. 빈 값·길이 차이·숫자 오류 중 하나예요.'],[/PLAN/,'승인이 만료됐어요. 다시 조회하세요.']])if(re.test(t))return msg
- return '루미버스 임베딩 연결과 서버 상태를 확인하세요.'
+ return '분류되지 않은 오류 · '+(/vector/i.test(t)?'벡터 처리':/embed/i.test(t)?'임베딩 처리':e?.name==='TypeError'?'데이터 형식':'호스트 요청')
 }
 host.onFrontendMessage(async(m,user,session)=>{
  if(!user?.trim()||!['list','run'].includes(m?.action))return
@@ -187,19 +197,23 @@ host.onFrontendMessage(async(m,user,session)=>{
    plans.set(user,{token,session,items:items.map(c=>({id:c.id,sig:signature(c)})),until:Date.now()+300000})
    return send({token,labels:items.map(c=>[c.name,c.provider,c.model,c.dimensions||'자동 차원'].join(' · ')),text:docs.map((x,i)=>rows[i].id+'  '+x+'\n→ '+qs[i]).join('\n\n')})
   }
-  if(!plan||plan.token!==m.token||plan.session!==session||plan.until<Date.now()||m.confirm!==true||!Number.isInteger(m.index)||!plan.items[m.index])throw Error('PLAN')
+  if(!plan||plan.token!==m.token||plan.session!==session||plan.until<Date.now()||m.confirm!==true||m.mode!=='single6'||!Number.isInteger(m.index)||!plan.items[m.index])throw Error('PLAN')
   const item=plan.items[m.index],start=Date.now()
   let d,warning=""
   async function embed(texts,input_type){
+   phase+=' · 연결 확인'
    const c=(await list()).find(x=>x.id===item.id)
    if(!c||signature(c)!==item.sig)throw Error('CHANGED')
    const ctrl=new AbortController()
    let timer,result
    try{
+    phase=phase.split(' · ')[0]+' · 호스트 호출'
     calls++
     result=await Promise.race([api.embed({texts,input_type,userId:user,connection_id:c.id},{signal:ctrl.signal}),
      new Promise((_,reject)=>{timer=setTimeout(()=>{ctrl.abort();reject(Error('TIMEOUT'))},30000)})])
    }finally{clearTimeout(timer)}
+   phase=phase.split(' · ')[0]+' · 응답 확인'
+   if(!result)throw new VectorIssue('호스트 응답이 비어 있어요.')
    if(result.connection_id!==c.id||result.model!==c.model)throw Error('CHANGED')
    const size=result.dimensions,vs=result.embeddings
    if(!Number.isInteger(size)||size<1||size>16384)throw new VectorIssue('응답 차원 정보가 없거나 허용 범위(1~16384)를 벗어났어요.')
@@ -219,12 +233,20 @@ host.onFrontendMessage(async(m,user,session)=>{
     warning='연결 설정 '+c.dimensions+'차원 · 실제 '+d+'차원. 이번 시험만 실제 값으로 비교했어요. 설정과 색인은 그대로예요.\n'
    return result.embeddings
   }
-  phase='문서'
-  const vectors=await embed(docs,'passage')
-  phase='질문'
-  const queries=await embed(qs,'query')
+  async function series(items,type,label){
+   const values=[]
+   for(const [i,text] of items.entries()){
+    phase=label+' '+(i+1)+'/3'
+    const [vector]=await embed([text],type)
+    values.push(vector)
+   }
+   return values
+  }
+  const vectors=await series(docs,'passage','문서')
+  const queries=await series(qs,'query','질문')
+  phase='로컬 비교'
   const report=compare(vectors,queries,d)
-  send({text:warning+'연결 성공 · '+d+'차원 · '+(Date.now()-start)+' ms\n키워드 / Float32 / Int8 / 결합(Int8)\n'+report+'\n문서 벡터 원시 크기 '+(12*d)+' → '+(3*d)+' B\n호스트 요청 2회 · 실제 과금 미확인'})
+  send({text:warning+'연결 성공 · '+d+'차원 · '+(Date.now()-start)+' ms\n키워드 / Float32 / Int8 / 결합(Int8)\n'+report+'\n문서 벡터 원시 크기 '+(12*d)+' → '+(3*d)+' B\n단건 방식 · 호스트 요청 6회 · 실제 과금 미확인'})
  }catch(e){send({text:phase+' · '+explain(e)+(calls?'\n호스트 요청 '+calls+'회 · 과금 여부 미확인':'')})}
  finally{busy.delete(user)}
 })

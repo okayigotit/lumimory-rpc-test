@@ -1,7 +1,7 @@
 {
   "name": "루미모리 08-B",
   "identifier": "lm27_lab08",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "author": "Lumimory",
   "description": "고정 예문으로 임베딩과 한국어 검색 비교 · 승인 시에만 전송",
   "entry_backend": "dist/backend.js",
