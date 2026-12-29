@@ -5,7 +5,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong','06 · 기억 모델 연결 · 0.6.2')
+ el(root,'strong','06 · 기억 모델 연결 · 0.6.3')
  el(root,'div','루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
@@ -29,7 +29,7 @@ export function setup(ctx){
  const number=x=>x.value.trim()===''?null:Number(x.value)
  function show(m){
   form.replaceChildren();reset()
-  info.textContent=m.profiles.length?'사용 가능한 연결 '+m.profiles.length+'개 · 같은 연결을 두 번 선택할 수 있어요.':'루미버스 연결 설정에서 기본 주소의 OpenAI, Google AI Studio, Vertex AI(Gemini), OpenRouter 또는 HTTPS Custom 모델과 키를 등록해 주세요.'
+  info.textContent=m.profiles.length?'사용 가능한 연결 '+m.profiles.length+'개 · 같은 연결을 두 번 선택할 수 있어요.':'루미버스 연결 설정에서 기본 주소의 OpenAI, Google AI Studio, Vertex AI(Gemini), OpenRouter 또는 Custom 연결을 확인하세요.'
   button(form,'연결 다시 읽기',()=>{reset();send('load')})
   for(const item of m.excluded??[])el(form,'div','목록 제외 · '+item.name+' · '+item.reason)
   if(!m.profiles.length)return

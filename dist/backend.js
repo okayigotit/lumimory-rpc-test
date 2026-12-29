@@ -683,22 +683,53 @@ const official=new Map([['openai','https://api.openai.com/v1'],['google','https:
 const require06=(v,code)=>{if(!v)throw Error(code)}
 
 function custom06(p){
- const raw=p.api_url
- if(typeof raw!=='string'||raw.length>2048||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?(?:\/[a-z0-9._~/-]*)?$/i.test(raw)
-    ||raw.split('/').some(x=>x==='.'||x==='..'))return
- let dest
- try{dest=new URL(raw)}catch{return}
- if(!dest.hostname||dest.hostname.endsWith('.')||dest.port==='0')return
+ if(typeof p.id!=='string'||!p.id)return {reason:'C01 · 저장된 연결 ID 없음'}
+ const raw=typeof p.api_url==='string'?p.api_url.trim():''
+ if(!raw)return {reason:'C02 · 루미버스에서 Custom 주소를 전달하지 않았어요'}
+ if(raw.length>2048)return {reason:'C03 · 주소 길이 초과'}
+ if(/[?#]/.test(raw))return {reason:'C04 · 주소에 쿼리 또는 # 포함 · 주소에 키를 넣지 마세요'}
+ if(/^[a-z]+:\/\/[^/]*@/i.test(raw))return {reason:'C05 · 주소에 사용자 인증 정보 포함'}
+ if(!/^https?:\/\//i.test(raw))return {reason:'C06 · 주소 시작 형식 확인 필요'}
+ const m=/^(https?):\/\/([a-z0-9.-]+|\[::1\])(?::([0-9]{1,5}))?(\/.*)?$/i.exec(raw)
+ if(!m)return {reason:'C07 · 호스트 또는 포트 형식 확인 필요'}
+ const [,scheme,host,port,tail='']=m
+ const hostname=host.toLowerCase()
+ const local=['localhost','127.0.0.1','[::1]'].includes(hostname)
+ if(scheme.toLowerCase()==='http')return {reason:'C08 · HTTP 주소 · HTTPS만 지원'}
+ if(port&&(+port===0||+port>65535))return {reason:'C09 · 포트 범위 확인 필요'}
+ if(!local){
+  const parts=hostname.split('.')
+  const ip=parts.length===4&&parts.every(x=>/^(0|[1-9]\d{0,2})$/.test(x)&&+x<256)
+  if(!ip&&(hostname.length>253||/^(?:\d+|0x[0-9a-f]+)$/.test(parts.at(-1))||
+    parts.some(x=>!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(x))))return {reason:'C10 · 호스트 이름 형식 확인 필요'}
+ }
+ if(/[\s\\\u0000-\u001f\u007f]/u.test(tail)||/%(?![0-9a-f]{2})/i.test(tail)||
+   tail.split('/').some(x=>/^(?:\.|%2e){1,2}$/i.test(x)))return {reason:'C11 · 경로 공백 또는 인코딩 확인 필요'}
  const model=p.model
- if(typeof model!=='string'||!model||model.length>256||model.trim()!==model||
-    !/^[\p{L}\p{M}\p{N} ._:/+@()[\]~-]+$/u.test(model))return
- if(dest.hostname==='api.openai.com'&&/gemini/i.test(model))return
- const path=dest.pathname.replace(/\/+$/,'').replace(/\/chat\/completions$/,'').replace(/\/models$/,'')
- const url=dest.origin+(/^\/(?:api\/)?v[0-9]+$/.test(path)||!path?path:'/…')+'/chat/completions'
- return {id:p.id,provider:'custom',model,url,name:String(p.name||'custom').slice(0,90)}
+ if(typeof model!=='string'||!model.trim())return {reason:'C12 · 저장된 모델 ID 없음'}
+ if(model.trim()!==model)return {reason:'C13 · 모델 ID 앞뒤 공백 확인 필요'}
+ if(model.length>256||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(model))return {reason:'C14 · 모델 ID 길이 또는 숨은 문자 확인 필요'}
+ if(hostname==='api.openai.com'&&/gemini/i.test(model))return {reason:'C15 · Gemini 모델에 OpenAI 공식 주소가 지정됐어요'}
+ const path=tail.replace(/\/+$/,'').replace(/\/chat\/completions$/,'').replace(/\/models$/,'')
+ const origin=scheme.toLowerCase()+'://'+hostname+(port?':'+port:'')
+ const url=origin+(/^\/(?:api\/)?v[0-9]+$/.test(path)||!path?path:'/…')+'/chat/completions'
+ return {profile:{id:p.id,provider:'custom',model,url,name:String(p.name||'custom').slice(0,90)}}
+}
+function profileList06(rows){
+ const profiles=[],excluded=[]
+ for(const p of rows){
+  const custom=p.provider==='custom'?custom06(p):null
+  const profile=custom?custom.profile:publicProfile(p)
+  if(profile){profiles.push(profile);continue}
+  const reason=custom?.reason??(!p.has_api_key?'인증 정보 없음':
+   p.provider==='openai'&&/(^|[/:])gemini[-.]/i.test(p.model)?'Gemini 모델과 OpenAI 공급자가 일치하지 않아요':
+   !official.has(p.provider)&&p.provider!=='google_vertex'?'지원하지 않는 공급자':'모델 ID·기본 주소·리전 확인 필요')
+  excluded.push({name:String(p.name||p.provider).slice(0,90),reason})
+ }
+ return {profiles,excluded}
 }
 function publicProfile(p){
- if(p?.provider==='custom'&&typeof p.id==='string'&&p.id)return custom06(p)
+ if(p?.provider==='custom')return custom06(p).profile
  let url=official.get(p?.provider)
  if(p?.provider==='google_vertex'){
   const region=p.metadata?.vertex_region??'global'
@@ -872,7 +903,7 @@ host.onFrontendMessage(async(m,user,session)=>{
    if(status?.phase==='running'&&!active.has(user))status.phase='unknown'
    if(action==='status')return send({kind:'status',status})
    const profiles=await host.connections.list(user)
-   return send({kind:'ready',excluded:profiles.filter(p=>!publicProfile(p)).map(p=>({name:String(p.name||p.provider).slice(0,90),reason:p.provider==='custom'?'Custom 주소와 모델 ID 확인 필요 · HTTPS 주소만 지원, 인증은 별도 필드 사용':!p.has_api_key?'인증 정보 없음':p.provider==='openai'&&/(^|[/:])gemini[-.]/i.test(p.model)?'Gemini 모델과 OpenAI 공급자가 일치하지 않아요':!official.has(p.provider)&&p.provider!=='google_vertex'?'지원하지 않는 공급자':'모델 ID·기본 주소·리전 확인 필요'})),profiles:profiles.map(publicProfile).filter(Boolean),config:await load(cfgPath),status,sample})
+   return send({kind:'ready',...profileList06(profiles),config:await load(cfgPath),status,sample})
   }
   require06(!active.has(user)&&!busy.has(user),'BUSY')
   busy.add(user)
