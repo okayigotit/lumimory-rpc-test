@@ -1,0 +1,10 @@
+{
+  "name": "루미모리 05",
+  "identifier": "lm27_lab05",
+  "version": "0.5.0",
+  "author": "Lumimory",
+  "description": "단일 설치 · 모의 생성과 복구 시험 · 실제 채팅 및 외부 호출 없음",
+  "entry_backend": "dist/backend.js",
+  "entry_frontend": "dist/frontend.js",
+  "permissions": []
+}

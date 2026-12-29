@@ -1,0 +1,795 @@
+"use strict"
+const {createHub}=(()=>{
+
+                                                                                                   
+                                                                                                                          
+                                 
+                                                                                      
+                                                  
+  
+                                                                     
+                                                          
+const requireValue                                                          = (condition, code) => {
+  if (!condition) throw new Error(code)
+}
+function id(s        ) {
+  requireValue(typeof s === 'string' && s.length <= 256 && s.trim() === s && s.length && !/[\x00-\x1f]/.test(s),'INVALID_ID')
+  return s
+}
+function clock(n        ) {
+  requireValue(Number.isSafeInteger(n) && n >= 0, 'INVALID_TIME')
+  return n
+}
+function scopeKey(s       ) {
+  return JSON.stringify([id(s.account), id(s.extension), id(s.space), id(s.branch)])
+}
+function cleanText(s        ) {
+  requireValue(typeof s === 'string' && s.trim().length && s.length <= 65536,'INVALID_TEXT')
+  return s
+}
+function snapshot(item          )           {
+  requireValue(Array.isArray(item.cues) && item.cues.length <= 64 && Array.isArray(item.known) && item.known.length > 0,'INVALID_EVIDENCE')
+  const known = Array.from(item.known, k => ({reader:id(k.reader),at:clock(k.at)}))
+  requireValue(new Set(known.map(k=>k.reader)).size === known.length,'AMBIGUOUS_READER')
+  return {id:id(item.id), revision:item.revision, eventAt:clock(item.eventAt),
+    text:cleanText(item.text), cues:Array.from(item.cues,cleanText), known}
+}
+function terms(s        ) {
+  const tokens           = []
+  for (const word of s.normalize('NFKC').toLowerCase().match(/[가-힣]+|[a-z0-9]+/g) ?? []) {
+    if (!/^[가-힣]/.test(word)) tokens.push(word)
+    else {
+
+      for (let i=0;i<word.length;i++) {
+        tokens.push(word[i] )
+        if (i+1<word.length) tokens.push(word.slice(i,i+2))
+      }
+    }
+  }
+  return tokens
+}
+function queryTerms(s        ) {
+  const q = new Set        ()
+  for (const w of s.normalize('NFKC').toLowerCase().match(/[가-힣]+|[a-z0-9]+/g) ?? []) {
+    if (w.length === 1 || !/^[가-힣]/.test(w)) q.add(w)
+    else for (let i=1;i<w.length;i++) q.add(w.slice(i-1,i+1))
+  }
+  return q
+}
+
+function rank(rows            , query        , limit        )        {
+  const q = queryTerms(query)
+  if (!q.size || !rows.length) return []
+  const df = new Map               ()
+  const docs = rows.map(row=>{
+    const words=terms([row.text,...row.cues].join(' '))
+    const tf=new Map               ()
+    for (const w of words) if(q.has(w)) tf.set(w,(tf.get(w)??0)+1)
+    for (const w of tf.keys()) df.set(w,(df.get(w)??0)+1)
+    return {row,tf,len:words.length}
+  })
+  const mean=docs.reduce((n,d)=>n+d.len,0)/docs.length || 1
+  return docs.map(({row,tf,len})=>{
+    let score=0
+    for(const [term,n] of tf) {
+      const count=df.get(term) 
+      const weight=Math.log(1+(docs.length-count+0.5)/(count+0.5))
+      score+=weight*n*2.2/(n+1.2*(0.25+0.75*len/mean))
+    }
+    return {row,score}
+  }).filter(x=>x.score>0).sort((a,b)=>b.score-a.score || b.row.eventAt-a.row.eventAt ||
+    (a.row.id<b.row.id?-1:a.row.id>b.row.id?1:0)).slice(0,limit)
+    .map(({row:{id,revision,eventAt,text}})=>({id,revision,eventAt,text}))
+}
+
+
+
+                                               
+function fuse(visible            , lexical             , semantic                      , limit        )        {
+  const allowed = new Map(visible.map(row=>[row.id,row]         ))
+  const scores = new Map               ()
+  for(const list of [lexical,semantic]) {
+    const seen = new Set        ()
+    for(const item of list) {
+      const row=allowed.get(item.id)
+      if (!row || row.revision!==item.revision || seen.has(item.id)) continue
+      seen.add(item.id)
+      scores.set(item.id,(scores.get(item.id)??0)+1/(60+seen.size))
+    }
+  }
+
+  return Array.from(scores).sort((a,b)=>b[1]-a[1]).slice(0,limit).map(([key])=>{
+    const {id,revision,eventAt,text}=allowed.get(key) 
+    return {id,revision,eventAt,text}
+  })
+}
+
+function createHub() {
+  const spaces=new Map                        ()
+  function commit(access        , next     ) {
+    requireValue(access.write===true,'DENIED')
+    const key=scopeKey(access.scope)
+    id(next.id)
+    requireValue(Number.isSafeInteger(next.revision) && next.revision>0,'INVALID_REVISION')
+    const rows=spaces.get(key) ?? new Map            ()
+    const prev=rows.get(next.id)
+    if (prev) {
+      requireValue(next.revision>=prev.revision,'STALE')
+      if(next.revision===prev.revision) {
+        requireValue(JSON.stringify(next)===JSON.stringify(prev),'CONFLICT')
+        return 'unchanged'
+      }
+      requireValue(!('removed' in prev),'REVOKED')
+    }
+    rows.set(next.id,next)
+    spaces.set(key,rows)
+    return 'applied'
+  }
+  function visible(access       ){
+      requireValue(access.read===true,'DENIED')
+      const key=scopeKey(access.scope)
+      const cutoff=clock(access.cutoff)
+      requireValue(Array.isArray(access.readers) && access.readers.length>0,'NO_READERS')
+      const readers=Array.from(access.readers,id)
+      const allowed           =[]
+      for(const row of spaces.get(key)?.values()??[]) {
+        if ('removed' in row || row.eventAt>cutoff) continue
+        if(readers.every(reader=>row.known.some(k=>k.reader===reader && k.at<=cutoff))) allowed.push(row)
+      }
+      return allowed
+  }
+  return {
+    indexRows(access       ,refs                                          ){
+      const allowed=new Map(visible(access).map(r=>[r.id,r]         ))
+      return refs.map(ref=>{
+        const row=allowed.get(ref.id)
+        requireValue(row && row.revision===ref.revision,'STALE_OR_HIDDEN')
+        return {id:row.id,revision:row.revision,input:[row.text,...row.cues].join(' ')}
+      })
+    },
+    candidates(access       ){return visible(access).map(({id,revision})=>({id,revision}))},
+    upsert(access        , item          ) { return commit(access,snapshot(item)) },
+    revoke(access        , source        , revision        ) {
+      return commit(access,{id:source,revision,removed:true})
+    },
+    search(access        , query        , limit=3, semantic                       = []) {
+      requireValue(access.read===true,'DENIED')
+      requireValue(Number.isSafeInteger(limit) && limit>0 && limit<=50,'INVALID_LIMIT')
+      requireValue(typeof query==='string' && query.length<=1024,'INVALID_QUERY')
+      const allowed=visible(access)
+      requireValue(Array.isArray(semantic) && semantic.length <= 256,'INVALID_CANDIDATES')
+      if(!query.trim()) return []
+      if (!semantic.length) return rank(allowed,query,limit)
+      return fuse(allowed,rank(allowed,query,256),semantic,limit)
+    }
+  }
+}
+
+return {createHub}})()
+const {durableHub}=(()=>{
+
+
+
+                                                                                 
+                                                           
+                                                               
+                                                                                                                           
+                                                                                                                              
+const bytes=(s       )=>new TextEncoder().encode(s)
+async function hash(s       ){
+ const result=await crypto.subtle.digest('SHA-256',bytes(s))
+ return Array.from(new Uint8Array(result),x=>x.toString(16).padStart(2,'0')).join('')
+}
+function check(value        ,code       )                {
+ if(!value) throw new Error(code)
+}
+function name(s       ){
+ check(typeof s==='string' && s.length>0 && s.length<=256 && s===s.trim() && !/[\x00-\x1f]/.test(s),'INVALID_ID')
+ return s
+}
+function token(s       ){
+ check(/^[a-f0-9]{64}$/.test(s),'CORRUPT')
+ return s
+}
+function clean(command        )         {
+ switch(command.op){
+  case 'status': return {op:'status',request:name(command.request)}
+  case 'search': return {op:'search',query:command.query,limit:command.limit??3,localOnly:command.localOnly===true}
+  case 'index':
+   check(Array.isArray(command.refs)&&command.refs.length<=32,'INVALID_BATCH')
+   return {op:'index',refs:command.refs.map(r=>({id:name(r.id),revision:r.revision}))}
+  case 'revoke': return {op:'revoke',id:name(command.id),revision:command.revision}
+  case 'upsert': {
+   const {id,revision,eventAt,text,cues,known}=command.item
+   check(Array.isArray(known)&&known.length<=256,'INVALID_KNOWLEDGE')
+   return {op:'upsert',item:{id:name(id),revision,eventAt,text,cues,
+     known:known.map(k=>({reader:k.reader,at:k.at}))}}
+  }
+  default: throw new Error('INVALID_OPERATION')
+ }
+}
+async function manifest(storage        ,path       ,scope       )                  {
+ if(!await storage.exists(path)) return {version:1,scope,rows:[],receipts:[]}
+ const envelope=JSON.parse(await storage.read(path))
+ check(typeof envelope.body==='string' && await hash(envelope.body)===envelope.digest,'CORRUPT')
+ const m         =JSON.parse(envelope.body)
+ check(m.version===1 && m.scope===scope && Array.isArray(m.rows)&&Array.isArray(m.receipts),'BAD_MANIFEST')
+ check(new Set(m.rows.map(r=>name(r.id))).size===m.rows.length,'CORRUPT')
+ return m
+}
+async function loadRow(storage        ,dir       ,row      ){
+ const raw=await storage.read(dir+token(row.digest )+'.json')
+ check(await hash(raw)===row.digest,'CORRUPT')
+ const data         =JSON.parse(raw)
+ check(data.id===row.id && data.revision===row.revision,'CORRUPT')
+ return {data,size:bytes(raw).length}
+}
+function durableHub(storage        , authorize          , limitBytes=3*1024*1024, cacheBytes=0, lookup        ){
+
+ const cache=new Map                                    ()
+ let cachedScope='',used=0
+ function reset(scope       ){
+  cache.clear()
+  used=0
+  cachedScope=scope
+ }
+ async function evidence(scope       ,dir       ,row      ){
+  if(!cacheBytes)return (await loadRow(storage,dir,row)).data
+  if(scope!==cachedScope)reset(scope)
+  const key=token(row.digest )
+  const current=cache.get(key)
+  if(current){
+   check(current.data.id===row.id && current.data.revision===row.revision,'CORRUPT')
+   return current.data
+  }
+  const item=await loadRow(storage,dir,row)
+  if(scope===cachedScope && used+item.size<=cacheBytes){
+   cache.set(key,item)
+   used+=item.size
+  }
+  return item.data
+ }
+ const locks=new Map                      ()
+ async function run(peer       ,request        ,publish             ,inspect=false){
+
+  const r        =JSON.parse(JSON.stringify(request))
+  check(r.v===1,'VERSION')
+  const space=name(r.space),branch=name(r.branch),requestId=name(r.requestId)
+  const cmd=clean(r.command)
+  if(!publish && (cmd.op==='upsert'||cmd.op==='revoke')){
+   check(!(cmd.op==='upsert'?cmd.item.id:cmd.id).startsWith('lm05-'),'RESERVED')
+  }
+  const fingerprint=JSON.stringify(cmd)
+  check(bytes(fingerprint).length<=256*1024,'REQUEST_TOO_LARGE')
+  const grant=async()=>{
+   const g=await authorize(name(peer),space,branch)
+   check(g?.scope?.extension===peer && g.scope.space===space && g.scope.branch===branch,'DENIED')
+   name(g.scope.account)
+   check(cmd.op==='search'?g.read===true:g.write===true,'DENIED')
+   return JSON.parse(JSON.stringify(g))          
+  }
+  const access=await grant()
+  const recheck=async()=>check(JSON.stringify(await grant())===JSON.stringify(access),'GRANT_CHANGED')
+  const scope=await hash(JSON.stringify([access.scope.account,peer,space,branch]))
+  const dir='lm27/'+scope+'/',head=dir+'head.json'
+  const execute=async()=>{
+   await recheck()
+   const m=await manifest(storage,head,scope)
+   if(publish){
+    const {block,generation,items,job,guard}=publish
+    check(access.read && access.scope.account===publish.scope.account,'DENIED')
+    token(block);token(job)
+    check(Number.isSafeInteger(generation)&&generation>0,'INVALID_PUBLICATION')
+    const blocks=m.blocks??={},previous=blocks[block]
+    await guard()
+    if(previous?.job===job&&previous.generation===generation)return {requestId,state:'committed',replay:true}
+    check((previous?.generation??0)+1===generation,'STALE_GENERATION')
+    if(inspect)return {requestId,state:'ready'}
+    check(items.length>0&&items.length<=128,'INVALID_PUBLICATION')
+    const prefix='lm05-'+block+'-'
+    const valid=createHub()
+    const entries        =[]
+    const files=new Map               ()
+    for(const [i,item] of items.entries()){
+     check(item.id===prefix+(i+1)&&item.revision===generation,'INVALID_PUBLICATION')
+     valid.upsert(access,item)
+     const raw=JSON.stringify(item),digest=await hash(raw)
+     check(bytes(raw).length<=256*1024,'REQUEST_TOO_LARGE')
+     entries.push({id:item.id,revision:generation,digest})
+     files.set(dir+digest+'.json',raw)
+    }
+    m.rows=m.rows.filter(r=>!r.id.startsWith(prefix)).concat(entries)
+    blocks[block]={generation,job}
+    m.blocks=blocks
+    const body=JSON.stringify(m),raw=JSON.stringify({body,digest:await hash(body)})
+    check(bytes(raw).length<=limitBytes,'MANIFEST_FULL')
+    for(const [path,data] of files){
+     await storage.write(path,data)
+     check(await storage.read(path)===data,'VERIFY_FAILED')
+    }
+    const temp=dir+'pending.json'
+    await storage.write(temp,raw)
+    check(await storage.read(temp)===raw,'VERIFY_FAILED')
+    await recheck()
+    await guard()
+    try{await storage.move(temp,head)}catch{throw Error('CHECK_STATUS')}
+    if(cachedScope===scope)reset(scope)
+    await recheck()
+    return {requestId,state:'committed',replay:false}
+   }
+   if(cmd.op==='status'){
+    const receipt=m.receipts.find(x=>x.requestId===cmd.request)
+    await recheck()
+    return {requestId,state:receipt?'committed':'unknown',sequence:receipt?.sequence}
+   }
+   const core=createHub()
+   if(cmd.op==='search'||cmd.op==='index'){
+    if(cmd.op==='index')check(access.read===true&&lookup?.sync,'INDEX_DISABLED')
+    for(const row of m.rows) if(row.digest!==null){
+
+     core.upsert({...access,write:true},await evidence(scope,dir,row))
+    }
+    if(lookup && (cmd.op==='index'||!cmd.localOnly)){
+     const guard=async()=>{
+      const latest=await manifest(storage,head,scope)
+      check(JSON.stringify(latest)===JSON.stringify(m),'STALE_HEAD')
+      await recheck()
+     }
+     if(cmd.op==='index'){
+      const active=new Map(m.rows.filter(r=>r.digest!==null).map(r=>[r.id,r.revision]         ))
+      const result=await lookup.sync (core,access,cmd.refs,guard,active)
+      await guard()
+      return {requestId,state:'indexed',result}
+     }
+     const result=await lookup(core,access,cmd.query,cmd.limit??3,guard)
+     await guard()
+     return {requestId,state:'ok',...result}
+    }
+    check(cmd.op==='search','INDEX_DISABLED')
+    const hits=core.search(access,cmd.query,cmd.limit)
+    await recheck()
+    return {requestId,state:'ok',hits}
+   }
+   const digest=await hash(fingerprint)
+   const before=m.receipts.find(x=>x.requestId===requestId)
+   if(before){
+    check(before.digest===digest,'REQUEST_CONFLICT')
+    await recheck()
+    return {requestId,state:'committed',sequence:before.sequence,replay:true}
+   }
+   const {id,revision}=cmd.op==='upsert'?cmd.item:cmd
+   const index=m.rows.findIndex(row=>row.id===id)
+   const prior=m.rows[index]
+   if(prior){
+    if(prior.digest===null) core.revoke(access,id,prior.revision)
+    else core.upsert(access,(await loadRow(storage,dir,prior)).data)
+   }
+   if(cmd.op==='upsert') core.upsert(access,cmd.item)
+   else core.revoke(access,id,revision)
+   const raw=cmd.op==='upsert'?JSON.stringify(cmd.item):null
+   const row      ={id,revision,digest:raw===null?null:await hash(raw)}
+   if(index<0)m.rows.push(row)
+   else m.rows[index]=row
+   const sequence=m.receipts.length+1
+   m.receipts.push({requestId,digest,sequence})
+   const body=JSON.stringify(m)
+   const envelope=JSON.stringify({body,digest:await hash(body)})
+   check(bytes(envelope).length<=limitBytes,'MANIFEST_FULL')
+   if(raw!==null && row.digest!==prior?.digest){
+    const path=dir+row.digest+'.json'
+    await storage.write(path,raw)
+    check(await storage.read(path)===raw,'VERIFY_FAILED')
+   }
+
+   const pending=dir+'pending.json'
+   await storage.write(pending,envelope)
+   check(await storage.read(pending)===envelope,'VERIFY_FAILED')
+   await recheck()
+   if(cachedScope===scope && prior?.digest){
+    const old=cache.get(prior.digest)
+    if(old){cache.delete(prior.digest);used-=old.size}
+   }
+   try { await storage.move(pending,head) }
+   catch { throw new Error('CHECK_STATUS') }
+   await recheck()
+   return {requestId,state:'committed',sequence,replay:false}
+  }
+  const result=(locks.get(scope)??Promise.resolve()).then(execute)
+  const barrier=result.then(()=>{},()=>{})
+  locks.set(scope,barrier)
+  try{return await result}finally{if(locks.get(scope)===barrier)locks.delete(scope)}
+ }
+
+ return Object.assign((peer       ,r        )=>run(peer,r),{
+  checkGeneration:(scope                ,block       ,generation       ,job       )=>{
+   const {extension,space,branch}=scope
+   return run(extension,{v:1,space,branch,requestId:job,command:{op:'status',request:job}},
+    {scope:{...scope},block,generation,job,items:[],guard:async()=>{}},true)
+  },
+  publish:(p            )=>{
+   const copy            ={...JSON.parse(JSON.stringify(p)),guard:p.guard}
+   const {extension,space,branch}=copy.scope
+   return run(extension,{v:1,space,branch,requestId:copy.job,command:{op:'status',request:copy.job}},copy)
+  }
+ })
+}
+
+return {durableHub}})()
+const {planGeneration,generationService,selectedTurns}=(()=>{
+
+                                               
+                                                    
+                                                                                 
+                                                                                                 
+                                             
+                                                                                                
+                                                                     
+                                                        
+                                                                  
+                                                                                                
+                                                       
+                                                                                                                                                                                    
+                                                                
+            
+                            
+                                                             
+                                                                                                               
+ 
+                                                                                              
+                                                         
+function ensure(x        ,code       )          {if(!x)throw Error(code)}
+function str(x        ,max=8192)                    {
+ ensure(typeof x==='string'&&x.trim().length&&x.length<=max,'INVALID_TEXT')
+}
+function shape(x       ,keys         ){
+ ensure(x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).every(k=>keys.includes(k)),'UNEXPECTED_FIELD')
+}
+const clock=(n       )=>Number.isSafeInteger(n)&&n>=0
+const clone=   (x  )  =>JSON.parse(JSON.stringify(x))
+async function hash(x        ){
+ const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(x)))
+ return Array.from(new Uint8Array(buf),v=>v.toString(16).padStart(2,'0')).join('')
+}
+
+function selectedTurns(messages          ,start       ,end       )          {
+ ensure(clock(start)&&clock(end)&&end>=start&&end-start<128,'RANGE')
+ const groups=new Map                  ()
+ for(const m of messages){
+  if(!m.selected||m.turn<start||m.turn>end)continue
+  const group=groups.get(m.turn)??[]
+  group.push(m)
+  groups.set(m.turn,group)
+ }
+ const result          =[]
+ for(let i=start;i<=end;i++){
+  const group=groups.get(i)??[]
+  const [user,reply]=group
+  ensure(group.length===2&&user?.role==='user'&&reply?.role==='assistant'&&reply.final&&
+   group.every(m=>m.visibility==='visible'&&m.text.trim()),'INCOMPLETE_TURN')
+  for(const {ref,text,at,known} of group)result.push({ref,text,at,known:clone(known)})
+ }
+ return result
+}
+const first='offline fixture'
+const second='offline fixture'
+function validate(s       ){
+ str(s.block,128);str(s.permissionVersion,256)
+ for(const id of [s.scope.account,s.scope.extension,s.scope.space,s.scope.branch])str(id,256)
+ ensure(clock(s.generation)&&s.generation>0&&clock(s.cutoff)&&s.binding.length===2,'INVALID_PLAN')
+ for(const b of s.binding){shape(b,['connection','model']);str(b.connection,256);str(b.model,256)}
+ ensure(s.readers.length>0&&s.readers.length<=256&&new Set(s.readers).size===s.readers.length,'READERS')
+ s.readers.forEach(r=>str(r,256))
+ ensure(s.segments.length>0&&s.segments.length<=256&&new Set(s.segments.map(x=>x.ref)).size===s.segments.length,'RANGE')
+ let time=0,total=0
+ for(const row of s.segments){
+  str(row.ref,256);str(row.text,65536)
+  total+=row.text.length
+  ensure(clock(row.at)&&row.at>=time&&row.at<=s.cutoff&&total<=262144,'RANGE')
+  time=row.at
+  ensure(row.known.length>0&&new Set(row.known.map(k=>k.reader)).size===row.known.length,'READERS')
+  for(const k of row.known)ensure(s.readers.includes(k.reader)&&clock(k.at)&&k.at>=row.at&&k.at<=s.cutoff,'KNOWLEDGE')
+ }
+}
+function canonical(s       ,value            )            {
+ ensure(Array.isArray(value)&&value.length&&value.length<=128,'PARAGRAPHS')
+ let prior=0
+ return value.map((p          )=>{
+  shape(p,['source','en','cues']);str(p.en)
+  ensure(/[a-z]/i.test(p.en)&&Array.isArray(p.source)&&p.source.length>0&&p.source.every((n,i)=>
+    Number.isSafeInteger(n)&&n>(p.source[i-1]??0)&&n<=s.segments.length),'SOURCE_REF')
+  ensure(p.source[0] >=prior,'ORDER')
+  prior=p.source[0] 
+  const cues=p.cues??[]
+  ensure(Array.isArray(cues)&&cues.length<=16,'CUES')
+  cues.forEach(x=>str(x,160))
+  return {source:p.source,en:p.en,cues}
+ })
+}
+function bounds(s       ,p          ){
+ const rows=p.source.map(n=>s.segments[n-1] )
+ const known=s.readers.flatMap((reader,i)=>{
+  const at=Math.max(...rows.map(row=>row.known.find(k=>k.reader===reader)?.at??Infinity))
+  return Number.isFinite(at)?[{reader:i+1,at}]:[]
+ })
+ return {at:rows[0] .at,known}
+}
+function korean(s       ,ps            ,units       )       {
+ ensure(Array.isArray(units)&&units.length===ps.length,'COVERAGE')
+ return units.map((u     ,i)=>{
+  shape(u,['ref','ko','known']);str(u.ko)
+  ensure(u.ref===i+1&&/[가-힣]/.test(u.ko),'EVIDENCE_REF')
+  const {known}=bounds(s,ps[i] )
+  ensure(Array.isArray(u.known)&&u.known.length>0&&new Set(u.known.map(k=>k.reader)).size===u.known.length,'READERS')
+  for(const k of u.known){
+   shape(k,['reader','at'])
+   const bound=known.find(b=>b.reader===k.reader)
+   ensure(bound&&clock(k.at)&&k.at>=bound.at&&k.at<=s.cutoff,'KNOWLEDGE')
+  }
+  return u
+ })
+}
+async function planGeneration(s       ,edit             ,manualUnits        ){
+ validate(s)
+ if(edit)canonical(s,edit)
+ if(manualUnits){ensure(edit,'MISSING_CANONICAL');korean(s,edit,manualUnits)}
+ const block=await hash([s.scope.account,s.scope.extension,s.scope.space,s.scope.branch,s.block])
+ const id=await hash(['LM05-v1',s,edit,manualUnits])
+ return {id,block,generation:s.generation,range:s.segments.map(x=>x.ref),binding:clone(s.binding),
+  calls:manualUnits?0:edit?1:2,estimatedKRW:null}
+}
+const active=new WeakMap                     ()
+function generationService(store        ,hub                              ){
+ const busy=active.get(store)??new Set        ()
+ active.set(store,busy)
+ return async function run(expected       ,hooks      ,options        ={}){
+  const {signal,retry,acknowledgeUnknown,timeoutMs=90000}=options
+  ensure(Number.isInteger(timeoutMs)&&timeoutMs>0&&timeoutMs<=600000,'TIMEOUT_CONFIG')
+  const edit=options.edit&&clone(options.edit),manual=options.manualUnits&&clone(options.manualUnits)
+  const s=clone(await hooks.current())
+  const plan=await planGeneration(s,edit,manual)
+  ensure(plan.id===expected,'SOURCE_CHANGED')
+  const {block,id,generation}=plan
+  ensure(!busy.has(block),'IN_FLIGHT')
+  busy.add(block)
+  try{
+   const guard=async()=>{
+    signal?.throwIfAborted()
+    ensure((await planGeneration(await hooks.current(),edit,manual)).id===id,'SOURCE_CHANGED')
+    signal?.throwIfAborted()
+   }
+   const authorize=async()=>{
+    await hub.checkGeneration(s.scope,block,generation,id)
+    await guard()
+   }
+   await authorize()
+   const path='lm27/jobs/'+id+'.json'
+   let job    ={id,block,generation,range:plan.range,readers:s.readers,receipts:[],missingCues:[]}
+   if(await store.exists(path)){
+    const envelope=JSON.parse(await store.read(path))
+    ensure(await hash(envelope.job)===envelope.digest,'CORRUPT_JOB')
+    job=envelope.job
+    ensure(job.id===id,'PLAN_CONFLICT')
+   }
+   if(options.inspectOnly){
+    await authorize()
+    return clone(job)
+   }
+   if(await store.exists(path+'.tmp')){
+
+    let pending              
+    try{
+     const e=JSON.parse(await store.read(path+'.tmp'))
+     if(e.job.id===id && await hash(e.job)===e.digest)pending=e.job
+    }catch{/* incomplete temporary writes are not authoritative */}
+    if(pending&&pending.receipts.length===job.receipts.length&&job.receipts.at(-1)?.state==='unknown'&&
+       pending.receipts.at(-1)?.state==='ok'){
+     await authorize()
+     await store.move(path+'.tmp',path)
+     job=pending
+    }
+   }
+   async function save(){
+    job.missingCues=job.paragraphs?.flatMap((p,i)=>p.cues.length?[]:[i+1])??[]
+    const raw=JSON.stringify({job,digest:await hash(job)})
+    ensure(new TextEncoder().encode(raw).length<=3145728,'JOB_FULL')
+    await authorize()
+    await store.write(path+'.tmp',raw)
+    ensure(await store.read(path+'.tmp')===raw,'VERIFY_FAILED')
+    try{await authorize()}catch(e){
+     if(signal?.aborted)await store.delete(path+'.tmp')
+     throw e
+    }
+    await store.move(path+'.tmp',path)
+   }
+   await guard()
+   if(job.published)return clone(job)
+   async function stage(step    ,data       ){
+    const previous=job.receipts.filter(r=>r.step===step).at(-1)
+    if(previous){
+     ensure(retry===step,'EXPLICIT_RETRY_REQUIRED')
+     if(previous.state==='unknown')ensure(acknowledgeUnknown,'CHECK_BILLING')
+    }
+    const binding=s.binding[step===1?0:1]
+    await authorize()
+    await hooks.approve(step,clone(binding),id)
+    await guard()
+    const receipt        ={step,...binding,state:'unknown',tokens:null,costKRW:null,ms:null}
+    job.receipts.push(receipt)
+    await save()
+    const controller=new AbortController()
+    const stop=()=>controller.abort()
+    const start=Date.now()
+    let timer                                        
+    signal?.addEventListener('abort',stop,{once:true})
+    try{
+     await authorize()
+     const cancel=new Promise       ((_,reject)=>{
+      controller.signal.addEventListener('abort',()=>reject(Error(signal?.aborted?'CANCELLED':'TIMEOUT')),{once:true})
+      timer=setTimeout(stop,timeoutMs)
+     })
+     const result=await Promise.race([cancel,hooks.generate({step,binding:clone(binding),
+      system:step===1?first:second,data:JSON.stringify(data),signal:controller.signal})])
+     await guard()
+     controller.signal.throwIfAborted()
+     receipt.state='received'
+     receipt.ms=Date.now()-start
+     receipt.tokens=typeof result.tokens==='number'&&clock(result.tokens)?result.tokens:null
+     receipt.costKRW=typeof result.costKRW==='number'&&Number.isFinite(result.costKRW)&&result.costKRW>=0?result.costKRW:null
+     try{
+      str(result.content,262144)
+      const answer=JSON.parse(result.content)
+      shape(answer,[step===1?'paragraphs':'units'])
+      if(step===1)job.paragraphs=canonical(s,answer.paragraphs)
+      else job.units=korean(s,job.paragraphs ,answer.units)
+     }catch(e){
+      receipt.state='invalid'
+      await save()
+      throw e
+     }
+     receipt.state='ok'
+     await save()
+    }finally{
+     clearTimeout(timer)
+     signal?.removeEventListener('abort',stop)
+    }
+   }
+   if(!job.paragraphs){
+    if(edit){job.paragraphs=canonical(s,edit);await save()}
+    else await stage(1,{segments:s.segments.map((r,i)=>({n:i+1,text:r.text}))})
+   }
+   const ps=job.paragraphs 
+   if(!job.units){
+    if(manual){job.units=korean(s,ps,manual);await save()}
+    else await stage(2,{evidence:ps.map((p,i)=>({ref:i+1,en:p.en,...bounds(s,p)}))})
+   }
+   const items           =job.units .map((u,i)=>{
+    const p=ps[i] 
+    return {id:'lm05-'+block+'-'+(i+1),revision:generation,eventAt:bounds(s,p).at,
+     text:p.en+'\n'+u.ko,cues:p.cues,
+     known:u.known.map(k=>({reader:s.readers[k.reader-1] ,at:k.at}))}
+   })
+   await guard()
+   await hub.publish({scope:s.scope,block,generation,job:id,items,guard})
+   job.published=true
+   await save()
+   return clone(job)
+  }finally{busy.delete(block)}
+ }
+}
+
+return {planGeneration,generationService,selectedTurns}})()
+const host=globalThis.spindle,boot=crypto.randomUUID()
+const busy=new Set()
+const stamp='lm27/phase05.json'
+function check(ok,code){if(!ok)throw Error(code)}
+async function exercise(user,action){
+ const db=host.userStorage
+ const store={
+  read:p=>db.read(p,user),exists:p=>db.exists(p,user),
+  write:(p,data)=>db.write(p,data,user),move:(p,q)=>db.move(p,q,user),
+  delete:p=>db.delete(p,user)
+ }
+ const marker=await store.exists(stamp)?JSON.parse(await store.read(stamp)):null
+ if(action==='verify'){
+  if(!marker)return '먼저 1번을 눌러 주세요.'
+  if(marker.boot===boot)return '아직 같은 서버 세션이에요. 서버를 재시작한 뒤 2번을 눌러 주세요.'
+ }else if(marker){
+  return marker.done?'이미 완료했어요. 2번으로 다시 확인할 수 있어요.':
+   marker.boot===boot?'저장되어 있어요. 서버를 재시작한 뒤 2번을 눌러 주세요.':'저장되어 있어요. 2번으로 이어서 확인하세요.'
+ }
+ const mark=async data=>{
+  const str=JSON.stringify(data)
+  await store.write(stamp+'.tmp',str)
+  check(await store.read(stamp+'.tmp')===str,'STAMP_WRITE')
+  await store.move(stamp+'.tmp',stamp)
+  check(await store.read(stamp)===str,'STAMP_MOVE')
+ }
+ const scope={account:'fixture',extension:'lm27_lab05',space:'sample',branch:'main'}
+ const access={scope,read:true,write:true,readers:['A'],cutoff:8}
+ const hub=durableHub(store,async()=>access)
+ const run=generationService(store,hub),calls=[]
+ const find=async(query,readers=['A'],cutoff=8)=>{
+  access.readers=readers;access.cutoff=cutoff
+  try{return (await hub(scope.extension,{v:1,requestId:crypto.randomUUID(),space:scope.space,
+   branch:scope.branch,command:{op:'search',query}})).hits}
+  finally{access.readers=['A'];access.cutoff=8}
+ }
+ const desk={en:'A framed map was kept in the study.',ko:'서재에 지도를 보관했다.',cue:'나침반'}
+ const secret={en:'A red badge was in the drawer.',ko:'서랍에 빨간 배지가 있었다.',cue:'암호표'}
+ const fixed={en:'A blue badge was in the drawer.',ko:'서랍에 파란 배지가 있었다.',cue:'물결표'}
+ const parts=f=>[{source:[2],en:f.en,cues:[f.cue]}]
+ const units=f=>[{ref:1,ko:f.ko,known:[{reader:1,at:5}]}]
+ async function generate(block,opts={},fail=false){
+  const f=block==='normal'?desk:secret
+  const common={turn:1,at:2,known:[{reader:'A',at:5}],visibility:'visible',selected:true,final:true}
+  const segments=selectedTurns([
+   {...common,role:'user',ref:'in',text:'What was kept there?'},
+   {...common,role:'assistant',ref:'unused',selected:false,text:'discarded'},
+   {...common,role:'assistant',ref:'out',text:f.en}],1,1)
+  const src={scope,block,generation:opts.edit?2:1,cutoff:8,readers:['A','B'],
+   binding:[{connection:'mock',model:'writer'},{connection:'mock',model:'ko'}],permissionVersion:'1',segments}
+  const plan=await planGeneration(src,opts.edit,opts.manualUnits)
+  return run(plan.id,{current:async()=>src,approve:async()=>{},generate:async({step,data})=>{
+   check(action==='seed'||(block==='retry'&&step===2&&opts.retry===2),'UNEXPECTED_REPEAT')
+   calls.push(block+step)
+   const parsed=JSON.parse(data)
+   if(step===1)check(parsed.segments.length===2&&parsed.segments[1].text===f.en,'SELECTION')
+   else check(parsed.evidence[0].en===f.en&&!data.includes(f.cue),'CUE_LEAK')
+   return {content:JSON.stringify(step===1?{paragraphs:parts(f)}:{units:fail?[]:units(f)}),costKRW:0}
+  }},opts)
+ }
+ const assertNormal=async()=>{
+  const hits=await find(desk.cue)
+  check(hits.length===1&&hits[0].text===desk.en+'\n'+desk.ko,'EVIDENCE')
+  check(!(await find(desk.cue,['A'],4)).length,'FUTURE')
+  check(!(await find(desk.cue,['A','B'])).length,'SECRET')
+ }
+ if(action==='seed'){
+  const normal=await generate('normal')
+  check(normal.published&&normal.receipts.map(x=>x.step).join()==='1,2','NORMAL')
+  await assertNormal()
+  const before=await generate('retry',{inspectOnly:true})
+  if(!before.receipts.length){
+   try{await generate('retry',{},true);throw Error('EXPECTED_FAILURE')}
+   catch(e){if(e.message!=='COVERAGE')throw e}
+  }
+  const draft=await generate('retry',{inspectOnly:true})
+  check(draft.paragraphs?.[0]?.en===secret.en&&!draft.units&&draft.receipts.map(r=>r.state).join()==='ok,invalid','DRAFT')
+  check(!(await find(secret.cue)).length,'PARTIAL_VISIBLE')
+  await mark({boot,done:false})
+  return '1단계 완료 · 정상 생성 2회 · 실패 후 정본 보존 · 인지 격리 확인\n루미버스 서버를 재시작하고 2번을 눌러 주세요.'
+ }
+ const saved=await generate('normal',{inspectOnly:true})
+ check(saved.published&&saved.receipts.map(r=>r.state).join()==='ok,ok','NORMAL_LOST')
+ const normal=await generate('normal')
+ check(normal.published&&calls.length===0,'REPEATED_NORMAL')
+ await assertNormal()
+ const edited=await find(fixed.cue)
+ if(!edited.length){
+  const draft=await generate('retry',{inspectOnly:true})
+  check(draft.paragraphs?.[0]?.en===secret.en,'DRAFT_LOST')
+  const recovered=await generate('retry',{retry:2})
+  check(recovered.published&&recovered.receipts.map(x=>x.step+':'+x.state).join()==='1:ok,2:invalid,2:ok','RETRY')
+  check((await find(secret.cue))[0]?.revision===1,'RETRY_SEARCH')
+ }
+ const final=await generate('retry',{edit:parts(fixed),manualUnits:units(fixed)})
+ check(final.published&&!final.receipts.length&&calls.every(x=>x==='retry2')&&calls.length<=1,'REBILLED')
+ const corrected=await find(fixed.cue)
+ check(corrected.length===1&&corrected[0].revision===2&&corrected[0].text===fixed.en+'\n'+fixed.ko,'CORRECTION')
+ check(!(await find(secret.cue)).length&&!(await find('빨간')).length,'OLD_REVISION')
+ check(!(await find(fixed.cue,['B'])).length,'PRIVATE_EDIT')
+ await assertNormal()
+ if(!marker.done)await mark({...marker,done:true})
+ return '05 완료 · 정본 복구 · 한국어 단계만 재시도 · 중복 호출 0 · 구판 제외 · 인지 격리'
+}
+host.onFrontendMessage(async(m,user,session)=>{
+ if(typeof user!=='string'||!user.trim()||!['seed','verify'].includes(m?.action))return
+ const send=text=>host.sendToFrontend({lm05:true,text},user,session?{frontendSessionId:session}:undefined)
+ if(busy.has(user))return send('이미 시험 중이에요.')
+ busy.add(user)
+ try{send(await exercise(user,m.action))}
+ catch(e){
+  const code=String(e?.message??'')
+  send('확인 필요 · '+(/^[A-Z_]{2,48}$/.test(code)?code:'실행 오류'))
+ }finally{busy.delete(user)}
+})
