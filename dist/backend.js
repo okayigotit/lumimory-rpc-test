@@ -1195,14 +1195,14 @@ async function execute06(user,job,signal,send){
    if(longLab)system=instructions07(step)
    let result
    try{result=await host.generate.raw({userId:user,connection_id:p.id,model:p.model,
-    messages:[{role:'system',content:system},{role:'user',content:data}],parameters:longLab?{...p.parameters,max_tokens:job.maxTokens}:p.parameters,signal:stageSignal})}catch(err){
+    messages:[{role:'system',content:system},{role:'user',content:data}],parameters:longLab?{...p.parameters,max_tokens:job.limits[step-1]}:p.parameters,signal:stageSignal})}catch(err){
     const code=Number(err?.status??err?.statusCode??String(err?.message).match(/\b(400|401|403|404|408|429|5[0-9]{2})\b/)?.[1])
     if(Number.isInteger(code)&&code>=400&&code<=599)status.http=code
     throw err
    }
    stageSignal.throwIfAborted()
    const bill=bill06(p,result.usage,config.roles[step-1],config.fx)
-   status.bills.push({...bill,ms:Date.now()-began})
+   status.bills.push({...bill,cap:job.limits[step-1],ms:Date.now()-began})
    status.steps[step-1]='received'
    await save(statusPath,status)
    const text=typeof result.content==='string'?result.content.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''):''
@@ -1276,12 +1276,15 @@ host.onFrontendMessage(async(m,user,session)=>{
     const count=longLab?split07(text).length:1
     if(longLab)require06((await read07(load)).heads.length<32,'FULL')
     const maxTokens=longLab?Math.min(8192,Math.max(1536,Math.ceil(text.length/2)+count*120)):768
+    const requested=actions08.length?(m.limits??[0,0]):[0,0]
+    require06(Array.isArray(requested)&&requested.length===2&&[requested[0],requested[1]].every(n=>[0,1536,2048,3072,4096,6144,8192].includes(n)),'RANGE')
+    const limits=requested.map(n=>n||maxTokens)
     const token=crypto.randomUUID(),version=await digest06([config,picked,text])
     await save(cfgPath,config)
     const resume=last?.en&&['failed','reviewed','cancelled'].includes(last.phase)&&last.version===version&&last.bills?.[0]?last:null
-    previews.set(user,{token,config,picked,version,resume,session,text,maxTokens,expires:Date.now()+300000})
-    return send({kind:'preview',token,sample:text,count,maxTokens,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
-     estimate:longLab?null:amount06(config.roles[i],i===0?400:1000,768)}))})
+    previews.set(user,{token,config,picked,version,resume,session,text,maxTokens,limits,expires:Date.now()+300000})
+    return send({kind:'preview',token,sample:text,count,maxTokens,limits,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
+     outputEstimate:amount06(config.roles[i],0,limits[i]),estimate:longLab?null:amount06(config.roles[i],i===0?400:1000,768)}))})
    }
    const plan=previews.get(user)
    require06(plan&&plan.token===m.token&&plan.session===session&&Date.now()<plan.expires&&m.confirm===true,'PREVIEW')

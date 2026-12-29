@@ -111,7 +111,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.3':'06 · 기억 모델 연결 · 0.6.5')
+ el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.4':'06 · 기억 모델 연결 · 0.6.5')
  el(root,'div',longLab?'직접 넣은 글만 사용해요. 승인한 글은 외부 모델에 전송되고 원문과 기억이 서버 계정에 저장돼요. 시험용 글로 시작하세요.':'루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
@@ -170,12 +170,20 @@ export function setup(ctx){
    refresh()
    return ()=>({id:pick.value,delegated:m.profiles.find(x=>x.id===pick.value)?.delegated===true,route:route.parentElement.hidden?'':route.value,input:number(input),output:number(output)})
   })
+  const limits=typeof panel08==='function'?[1,2].map(step=>{
+   const select=field(form,step+'차 출력 한도 · 모델에 따라 추론 포함','select')
+   el(select,'option','자동 · 문단 수와 길이에 맞춤').value='0'
+   for(const n of [1536,2048,3072,4096,6144,8192])el(select,'option',n+' 토큰').value=String(n)
+   select.value='0'
+   select.onchange=reset
+   return select
+  }):null
   fx=field(form,'OpenRouter 환산 환율 (원/USD, 선택)')
   fx.type='number';fx.value=m.config?.fx??''
   form.oninput=reset
   button(form,'설정 저장 및 전송 전 확인 · 무료',()=>{
    reset();info.textContent='설정을 확인하고 있어요.'
-   send('preview',{text:source?.value,config:{roles:roles.map(f=>f()),fx:number(fx)}})
+   send('preview',{text:source?.value,limits:limits?.map(x=>Number(x.value)),config:{roles:roles.map(f=>f()),fx:number(fx)}})
   })
  }
  function status(s){
@@ -193,7 +201,12 @@ export function setup(ctx){
   for(const [i,b] of (s.bills??[]).entries()){
    const gap=b.input!=null&&b.output!=null&&b.total!=null?b.total-b.input-b.output:null
    el(output,'p',(i+1)+'차 · '+s.models[i]+' · '+(b.total??'?')+' 토큰 · '+b.ms+' ms\n입력 '+(b.input??'?')+' · 출력 '+(b.output??'?')+' · 추론 '+(b.reasoning??'?')+' · 캐시 '+(b.cached??'?')+'\n기본 단가 추정 '+amount(gap===0?b.calculated:null)+' · 보고 비용 '+amount(b.krw)+(b.usd==null?'':' (USD '+b.usd+(s.fx?' · 환율 '+s.fx:'')+')'))
-   if(gap)el(output,'div','합계와 입력·출력의 차이 '+gap+' 토큰 · 단가 계산 보류')
+   if(s.error==='LIMIT'&&i===s.bills.length-1&&longLab){
+    const cap=b.cap??(b.total!=null&&b.input!=null?b.total-b.input:null)
+    el(output,'p',(i+1)+'차 중단 · '+(b.cap?'설정 '+cap+' 토큰 · ':'')+(cap<8192?'해당 단계 한도를 높여 다시 승인하세요.':'문단 수를 줄여 주세요.')+(i===1&&s.en?' 같은 원문과 연결이면 2차만 다시 시도할 수 있어요.':''))
+   }
+   if(gap>0&&gap===b.reasoning)el(output,'div','합계 차이 '+gap+'토큰이 추론량과 일치해요. 추론 요율 미확인으로 단가 계산을 보류해요.')
+   else if(gap)el(output,'div','합계와 입력·출력의 차이 '+gap+' 토큰 · 단가 계산 보류')
    if(b.cached||b.reasoning)el(output,'div','추론·캐시는 별도 합산하지 않으며 캐시 할인은 적용하지 않아요.')
   }
   if(s.phase==='running')button(output,'진행 중단 요청',()=>send('cancel',{id:s.id}))
@@ -213,10 +226,10 @@ export function setup(ctx){
    review.style.whiteSpace='pre-wrap'
    el(review,'strong',longLab?m.count+'문단 · 전송할 내용':'고정 예문 · 전송 전 확인')
    el(review,'p',m.resume?'저장된 영문 정본을 사용해 2차만 재시도합니다.\n'+m.resume:m.sample)
-   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.name+' · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+(longLab?'':'\n예상 '+amount(r.estimate)))
+   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.name+' · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+(longLab?'\n한도 '+(m.limits?.[i]??m.maxTokens)+' 토큰'+(r.outputEstimate!=null?' · 전량을 출력 단가로 가정 시 '+amount(r.outputEstimate)+' (입력 제외)':''):'\n예상 '+amount(r.estimate)))
    if(m.roles.some((r,i)=>r.provider==='custom'&&!r.delegated&&(!m.resume||i===1)))
     el(review,'p','Custom · 위 프록시 주소와 모델을 확인하세요. …는 숨긴 경로예요. 프록시 내부의 최종 모델과 요금은 제공처에서 확인하세요.')
-   el(review,'p',longLab?'이번 승인으로 최대 '+(m.resume?1:2)+'회 모델을 호출해요. 단계별 출력 한도 '+m.maxTokens+' 토큰 · 요금은 프록시 기준이며 청구 상한은 없어요. 2차에는 영문 정본과 소유자 번호·문단 시점을 보내요.':m.resume?'예상 입력 1,000 토큰, 출력 768 토큰 설정. 예상액은 청구 상한이 아니에요.':'1차에 예문, 2차에 영문 결과와 독자 번호·시점을 각각 지시문과 함께 전송해요. 입력 400 / 1,000 토큰 가정, 출력 각 768 토큰 설정. 예상액은 청구 상한이 아니에요.')
+   el(review,'p',longLab?'이번 승인으로 최대 '+(m.resume?1:2)+'회 모델을 호출해요. 추론도 한도에 포함될 수 있어요. 요금은 프록시 기준이며 청구 상한은 없어요. 2차에는 영문 정본과 소유자 번호·문단 시점을 보내요.':m.resume?'예상 입력 1,000 토큰, 출력 768 토큰 설정. 예상액은 청구 상한이 아니에요.':'1차에 예문, 2차에 영문 결과와 독자 번호·시점을 각각 지시문과 함께 전송해요. 입력 400 / 1,000 토큰 가정, 출력 각 768 토큰 설정. 예상액은 청구 상한이 아니에요.')
    let hostCheck
    if(m.roles.some(r=>r.delegated)){
     el(review,'p','확장에서 목적지와 HTTPS 여부를 검증할 수 없어요. 루미버스에서 같은 이름과 모델의 저장 주소를 확인하세요. 주소가 비어 있거나 모르는 연결이면 중단하세요.')
