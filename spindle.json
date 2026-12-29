@@ -1,12 +1,13 @@
 {
-  "name": "루미모리 08-B",
-  "identifier": "lm27_lab08",
-  "version": "0.8.2",
+  "name": "루미모리 08-B 통합",
+  "identifier": "lm27_lab08b",
+  "version": "0.8.3",
   "author": "Lumimory",
-  "description": "고정 예문으로 임베딩과 한국어 검색 비교 · 승인 시에만 전송",
+  "description": "장문 생성 · 분기 · 한국어 검색 · 승인형 단건 임베딩 및 캐시",
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
   "permissions": [
+    "generation",
     "embeddings"
   ]
 }
