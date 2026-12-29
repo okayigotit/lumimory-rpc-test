@@ -682,11 +682,18 @@ return {planGeneration,generationService}})()
 const official=new Map([['openai','https://api.openai.com/v1'],['google','https://generativelanguage.googleapis.com'],['openrouter','https://openrouter.ai/api/v1']])
 const require06=(v,code)=>{if(!v)throw Error(code)}
 function publicProfile(p){
- const url=official.get(p?.provider)
+ let url=official.get(p?.provider)
+ if(p?.provider==='google_vertex'){
+  const region=p.metadata?.vertex_region??'global'
+  if(typeof region!=='string'||(region&&region!=='global'&&!/^[a-z]+(?:-[a-z]+)+[0-9]+$/.test(region)))return
+  url=!region||region==='global'?'https://aiplatform.googleapis.com':'https://'+region+'-aiplatform.googleapis.com'
+ }
  if(!url||!p.has_api_key||typeof p.id!=='string'||!p.id||typeof p.model!=='string'||
    !/^[a-zA-Z0-9._:/-]{1,160}$/.test(p.model)||typeof (p.api_url??'')!=='string')return
  const addr=(p.api_url??'').trim().replace(/\/$/,'')
- if(addr&&addr!==url)return
+ if(addr&&addr!==url&&!(p.provider==='google_vertex'&&addr==='https://aiplatform.googleapis.com'))return
+ if(p.provider==='openai'&&/(^|[/:])gemini[-.]/i.test(p.model))return
+ if(p.provider==='google_vertex'&&!/^gemini-[a-z0-9._-]+$/i.test(p.model))return
  if(p.provider==='openrouter'&&!/^(?!openrouter\/)[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::free)?$/.test(p.model))return
  return {id:p.id,provider:p.provider,model:p.model,url,name:String(p.name||p.provider).slice(0,90)}
 }
@@ -848,7 +855,7 @@ host.onFrontendMessage(async(m,user,session)=>{
    if(status?.phase==='running'&&!active.has(user))status.phase='unknown'
    if(action==='status')return send({kind:'status',status})
    const profiles=await host.connections.list(user)
-   return send({kind:'ready',profiles:profiles.map(publicProfile).filter(Boolean),config:await load(cfgPath),status,sample})
+   return send({kind:'ready',excluded:profiles.filter(p=>!publicProfile(p)).map(p=>({name:String(p.name||p.provider).slice(0,90),reason:!p.has_api_key?'인증 정보 없음':p.provider==='openai'&&/(^|[/:])gemini[-.]/i.test(p.model)?'Gemini 모델과 OpenAI 공급자가 일치하지 않아요':!official.has(p.provider)&&p.provider!=='google_vertex'?'지원하지 않는 공급자':'모델 ID·기본 주소·리전 확인 필요'})),profiles:profiles.map(publicProfile).filter(Boolean),config:await load(cfgPath),status,sample})
   }
   require06(!active.has(user)&&!busy.has(user),'BUSY')
   busy.add(user)
@@ -869,7 +876,7 @@ host.onFrontendMessage(async(m,user,session)=>{
     await save(cfgPath,config)
     const resume=last?.en&&last.phase!=='done'&&last.version===version&&last.bills?.[0]?last:null
     previews.set(user,{token,config,picked,version,resume,session,expires:Date.now()+300000})
-    return send({kind:'preview',token,sample,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,url:p.url,route:config.roles[i].route,
+    return send({kind:'preview',token,sample,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,url:p.url,route:config.roles[i].route,
      estimate:amount06(config.roles[i],i===0?400:1000,768)}))})
    }
    const plan=previews.get(user)

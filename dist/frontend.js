@@ -5,7 +5,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong','06 · 기억 모델 연결')
+ el(root,'strong','06 · 기억 모델 연결 · 0.6.1')
  el(root,'div','루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
@@ -29,8 +29,9 @@ export function setup(ctx){
  const number=x=>x.value.trim()===''?null:Number(x.value)
  function show(m){
   form.replaceChildren();reset()
-  info.textContent=m.profiles.length?'사용 가능한 연결 '+m.profiles.length+'개 · 같은 연결을 두 번 선택할 수 있어요.':'루미버스 연결 설정에서 기본 주소의 OpenAI, Google 또는 OpenRouter 모델과 키를 등록해 주세요.'
+  info.textContent=m.profiles.length?'사용 가능한 연결 '+m.profiles.length+'개 · 같은 연결을 두 번 선택할 수 있어요.':'루미버스 연결 설정에서 기본 주소의 OpenAI, Google AI Studio, Vertex AI(Gemini) 또는 OpenRouter 모델과 키를 등록해 주세요.'
   button(form,'연결 다시 읽기',()=>{reset();send('load')})
+  for(const item of m.excluded??[])el(form,'div','목록 제외 · '+item.name+' · '+item.reason)
   if(!m.profiles.length)return
   el(form,'p','단가는 선택 사항이에요. 100만 토큰당 원화로 입력하면 비용을 계산해요.')
   roles=['1차 · 영문 정본과 회상 단서','2차 · 근거별 한국어 정리'].map((title,i)=>{
@@ -86,7 +87,7 @@ export function setup(ctx){
    review.style.whiteSpace='pre-wrap'
    el(review,'strong','고정 예문 · 전송 전 확인')
    el(review,'p',m.resume?'저장된 영문 정본을 사용해 2차만 재시도합니다.\n'+m.resume:m.sample)
-   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+'\n예상 '+amount(r.estimate))
+   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+'\n예상 '+amount(r.estimate))
    el(review,'p',m.resume?'예상 입력 1,000 토큰, 출력 768 토큰 설정. 예상액은 청구 상한이 아니에요.':'1차에 예문, 2차에 영문 결과와 독자 번호·시점을 각각 지시문과 함께 전송해요. 입력 400 / 1,000 토큰 가정, 출력 각 768 토큰 설정. 예상액은 청구 상한이 아니에요.')
    const label=el(review,'label'),check=el(label,'input');check.type='checkbox'
    el(label,'span',' 외부 전송과 과금 가능성에 동의합니다.')
