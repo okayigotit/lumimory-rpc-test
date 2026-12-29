@@ -682,10 +682,22 @@ return {planGeneration,generationService}})()
 const official=new Map([['openai','https://api.openai.com/v1'],['google','https://generativelanguage.googleapis.com'],['openrouter','https://openrouter.ai/api/v1']])
 const require06=(v,code)=>{if(!v)throw Error(code)}
 
+function modelIssue06(p){
+ const model=p.model
+ if(typeof model!=='string'||!model.trim())return {reason:'C12 · 저장된 모델 ID 없음'}
+ if(model.trim()!==model)return {reason:'C13 · 모델 ID 앞뒤 공백 확인 필요'}
+ if(model.length>256||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(model))return {reason:'C14 · 모델 ID 길이 또는 숨은 문자 확인 필요'}
+}
+function delegated06(p){
+ if(!p||p.provider!=='custom'||!custom06(p).reason?.startsWith('C02')||modelIssue06(p))return
+ if(p.api_url!=null&&typeof p.api_url!=='string')return
+ return {id:p.id,provider:'custom',model:p.model,name:String(p.name||'custom').slice(0,90),
+  delegated:true,url:'주소 확인 불가 · 루미버스 저장 연결 사용'}
+}
 function custom06(p){
  if(typeof p.id!=='string'||!p.id)return {reason:'C01 · 저장된 연결 ID 없음'}
  const raw=typeof p.api_url==='string'?p.api_url.trim():''
- if(!raw)return {reason:'C02 · 루미버스에서 Custom 주소를 전달하지 않았어요'}
+ if(!raw)return {reason:typeof p.api_url==='string'?'C02 · 저장된 Custom 주소가 비어 있어요':'C02B · 주소 필드를 확인할 수 없어요'}
  if(raw.length>2048)return {reason:'C03 · 주소 길이 초과'}
  if(/[?#]/.test(raw))return {reason:'C04 · 주소에 쿼리 또는 # 포함 · 주소에 키를 넣지 마세요'}
  if(/^[a-z]+:\/\/[^/]*@/i.test(raw))return {reason:'C05 · 주소에 사용자 인증 정보 포함'}
@@ -706,19 +718,34 @@ function custom06(p){
  if(/[\s\\\u0000-\u001f\u007f]/u.test(tail)||/%(?![0-9a-f]{2})/i.test(tail)||
    tail.split('/').some(x=>/^(?:\.|%2e){1,2}$/i.test(x)))return {reason:'C11 · 경로 공백 또는 인코딩 확인 필요'}
  const model=p.model
- if(typeof model!=='string'||!model.trim())return {reason:'C12 · 저장된 모델 ID 없음'}
- if(model.trim()!==model)return {reason:'C13 · 모델 ID 앞뒤 공백 확인 필요'}
- if(model.length>256||/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(model))return {reason:'C14 · 모델 ID 길이 또는 숨은 문자 확인 필요'}
+ const invalid=modelIssue06(p)
+ if(invalid)return invalid
  if(hostname==='api.openai.com'&&/gemini/i.test(model))return {reason:'C15 · Gemini 모델에 OpenAI 공식 주소가 지정됐어요'}
  const path=tail.replace(/\/+$/,'').replace(/\/chat\/completions$/,'').replace(/\/models$/,'')
  const origin=scheme.toLowerCase()+'://'+hostname+(port?':'+port:'')
  const url=origin+(/^\/(?:api\/)?v[0-9]+$/.test(path)||!path?path:'/…')+'/chat/completions'
  return {profile:{id:p.id,provider:'custom',model,url,name:String(p.name||'custom').slice(0,90)}}
 }
-function profileList06(rows){
- const profiles=[],excluded=[]
+async function profileList06(rows,host,user){
+ const profiles=[],excluded=[],delegated=[]
  for(const p of rows){
-  const custom=p.provider==='custom'?custom06(p):null
+  let custom=p.provider==='custom'?custom06(p):null
+  if(custom?.reason?.startsWith('C02')){
+   try{
+    const detail=await host.connections.get(p.id,user)
+    if(!detail||detail.id!==p.id||detail.provider!=='custom'||detail.model!==p.model)
+     custom={reason:'C16 · 목록과 개별 연결이 달라요. 연결을 다시 읽어 주세요.'}
+    else{
+     custom=custom06(detail)
+     if(custom.reason?.startsWith('C02')){
+      const candidate=delegated06(detail)
+      if(candidate)delegated.push(candidate)
+      const describe=x=>typeof x.api_url==='string'?'빈 값':x.api_url===undefined?'필드 없음':x.api_url===null?'null':'형식 다름'
+      custom.reason+=' · 목록 '+describe(p)+' / 상세 '+describe(detail)
+     }
+    }
+   }catch{custom={reason:'C17 · 개별 연결을 조회할 수 없어요'}}
+  }
   const profile=custom?custom.profile:publicProfile(p)
   if(profile){profiles.push(profile);continue}
   const reason=custom?.reason??(!p.has_api_key?'인증 정보 없음':
@@ -726,7 +753,7 @@ function profileList06(rows){
    !official.has(p.provider)&&p.provider!=='google_vertex'?'지원하지 않는 공급자':'모델 ID·기본 주소·리전 확인 필요')
   excluded.push({name:String(p.name||p.provider).slice(0,90),reason})
  }
- return {profiles,excluded}
+ return {profiles,excluded,delegated}
 }
 function publicProfile(p){
  if(p?.provider==='custom')return custom06(p).profile
@@ -755,7 +782,7 @@ function options06(input){
   require06(typeof r.id==='string'&&r.id.length>0&&r.id.length<=256,'CONNECTION')
   const route=String(r.route??'').trim()
   require06(!route||/^[A-Za-z0-9_./-]{1,80}$/.test(route),'ROUTE')
-  return {id:r.id,route,input:tariff(r.input),output:tariff(r.output)}
+  return {id:r.id,...(r.delegated===true?{delegated:true}:{}),route,input:tariff(r.input),output:tariff(r.output)}
  })
  require06(roles.length===2,'CONNECTION')
  const fx=tariff(input.fx)
@@ -787,7 +814,7 @@ async function resolve06(host,user,config){
  const picked=[]
  for(const r of config.roles){
   const p=await host.connections.get(r.id,user)
-  const view=publicProfile(p)
+  const view=r.delegated?delegated06(p):publicProfile(p)
   require06(view&&view.id===r.id,'CONNECTION')
   const parameters=params06(p,r.route)
   const version=await digest06(p.provider==="custom"?[view,p.api_url,p.updated_at,p.metadata,parameters]:[view,p.updated_at,p.metadata,parameters])
@@ -903,7 +930,7 @@ host.onFrontendMessage(async(m,user,session)=>{
    if(status?.phase==='running'&&!active.has(user))status.phase='unknown'
    if(action==='status')return send({kind:'status',status})
    const profiles=await host.connections.list(user)
-   return send({kind:'ready',...profileList06(profiles),config:await load(cfgPath),status,sample})
+   return send({kind:'ready',...await profileList06(profiles,host,user),config:await load(cfgPath),status,sample})
   }
   require06(!active.has(user)&&!busy.has(user),'BUSY')
   busy.add(user)
@@ -924,11 +951,12 @@ host.onFrontendMessage(async(m,user,session)=>{
     await save(cfgPath,config)
     const resume=last?.en&&last.phase!=='done'&&last.version===version&&last.bills?.[0]?last:null
     previews.set(user,{token,config,picked,version,resume,session,expires:Date.now()+300000})
-    return send({kind:'preview',token,sample,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,url:p.url,route:config.roles[i].route,
+    return send({kind:'preview',token,sample,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
      estimate:amount06(config.roles[i],i===0?400:1000,768)}))})
    }
    const plan=previews.get(user)
    require06(plan&&plan.token===m.token&&plan.session===session&&Date.now()<plan.expires&&m.confirm===true,'PREVIEW')
+   if(plan.picked.some(p=>p.delegated))require06(m.confirmHost===true,'APPROVAL')
    previews.delete(user)
    require06(await digest06([plan.config,await resolve06(host,user,plan.config),sample])===plan.version,'CHANGED')
    if(plan.resume)plan.token=plan.resume.id

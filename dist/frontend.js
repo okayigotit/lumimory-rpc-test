@@ -5,7 +5,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong','06 · 기억 모델 연결 · 0.6.3')
+ el(root,'strong','06 · 기억 모델 연결 · 0.6.4')
  el(root,'div','루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
@@ -32,6 +32,9 @@ export function setup(ctx){
   info.textContent=m.profiles.length?'사용 가능한 연결 '+m.profiles.length+'개 · 같은 연결을 두 번 선택할 수 있어요.':'루미버스 연결 설정에서 기본 주소의 OpenAI, Google AI Studio, Vertex AI(Gemini), OpenRouter 또는 Custom 연결을 확인하세요.'
   button(form,'연결 다시 읽기',()=>{reset();send('load')})
   for(const item of m.excluded??[])el(form,'div','목록 제외 · '+item.name+' · '+item.reason)
+  if(m.delegated?.length){
+   button(form,'주소 미확인 연결도 표시 · 무료',()=>show({...m,profiles:[...m.profiles,...m.delegated],delegated:[],excluded:m.excluded.filter(x=>!x.reason.startsWith('C02'))}))
+  }
   if(!m.profiles.length)return
   el(form,'p','단가는 선택 사항이에요. 100만 토큰당 원화로 입력하면 비용을 계산해요.')
   roles=['1차 · 영문 정본과 회상 단서','2차 · 근거별 한국어 정리'].map((title,i)=>{
@@ -40,7 +43,7 @@ export function setup(ctx){
    const saved=m.config?.roles?.[i]
    const pick=field(box,title,'select')
    el(pick,'option','연결 선택').value=''
-   for(const p of m.profiles)el(pick,'option',p.name+' · '+p.provider+' / '+p.model).value=p.id
+   for(const p of m.profiles)el(pick,'option',(p.delegated?'[주소 미확인] ':'')+p.name+' · '+p.provider+' / '+p.model).value=p.id
    pick.value=saved?.id??''
    const route=field(box,'OpenRouter 공급자 ID (필수)')
    route.value=saved?.route??''
@@ -50,7 +53,7 @@ export function setup(ctx){
    const refresh=()=>{route.parentElement.hidden=m.profiles.find(x=>x.id===pick.value)?.provider!=='openrouter'}
    pick.onchange=()=>{reset();route.value='';input.value='';output.value='';refresh()}
    refresh()
-   return ()=>({id:pick.value,route:route.parentElement.hidden?'':route.value,input:number(input),output:number(output)})
+   return ()=>({id:pick.value,delegated:m.profiles.find(x=>x.id===pick.value)?.delegated===true,route:route.parentElement.hidden?'':route.value,input:number(input),output:number(output)})
   })
   fx=field(form,'OpenRouter 환산 환율 (원/USD, 선택)')
   fx.type='number';fx.value=m.config?.fx??''
@@ -87,17 +90,25 @@ export function setup(ctx){
    review.style.whiteSpace='pre-wrap'
    el(review,'strong','고정 예문 · 전송 전 확인')
    el(review,'p',m.resume?'저장된 영문 정본을 사용해 2차만 재시도합니다.\n'+m.resume:m.sample)
-   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+'\n예상 '+amount(r.estimate))
-   if(m.roles.some((r,i)=>r.provider==='custom'&&(!m.resume||i===1)))
+   for(const [i,r] of m.roles.entries())if(!m.resume||i===1)el(review,'p',(i+1)+'차 · '+r.name+' · '+r.provider+' / '+r.model+'\n'+r.url+(r.route?' / '+r.route:'')+'\n예상 '+amount(r.estimate))
+   if(m.roles.some((r,i)=>r.provider==='custom'&&!r.delegated&&(!m.resume||i===1)))
     el(review,'p','Custom · 위 프록시 주소와 모델을 확인하세요. …는 숨긴 경로예요. 프록시 내부의 최종 모델과 요금은 제공처에서 확인하세요.')
    el(review,'p',m.resume?'예상 입력 1,000 토큰, 출력 768 토큰 설정. 예상액은 청구 상한이 아니에요.':'1차에 예문, 2차에 영문 결과와 독자 번호·시점을 각각 지시문과 함께 전송해요. 입력 400 / 1,000 토큰 가정, 출력 각 768 토큰 설정. 예상액은 청구 상한이 아니에요.')
+   let hostCheck
+   if(m.roles.some(r=>r.delegated)){
+    el(review,'p','06에서 목적지와 HTTPS 여부를 검증할 수 없어요. 루미버스에서 같은 이름과 모델의 저장 주소를 확인하세요. 주소가 비어 있거나 모르는 연결이면 중단하세요.')
+    const hostLabel=el(review,'label')
+    hostCheck=el(hostLabel,'input');hostCheck.type='checkbox'
+    el(hostLabel,'span',' 저장된 HTTPS 프록시를 직접 확인했고, 해당 연결로 예문 전송을 허용합니다.')
+   }
    const label=el(review,'label'),check=el(label,'input');check.type='checkbox'
    el(label,'span',' 외부 전송과 과금 가능성에 동의합니다.')
    const go=button(review,m.resume?'한국어 정리만 재시도 · 1회':'실제 생성 시작 · 최대 2회',()=>{
-    if(!token||!check.checked)return
-    const id=token;reset();info.textContent='접수 확인 중…';send('start',{token:id,confirm:true})
+    if(!token||!check.checked||(hostCheck&&!hostCheck.checked))return
+    const id=token;reset();info.textContent='접수 확인 중…';send('start',{token:id,confirm:true,confirmHost:hostCheck?.checked===true})
    })
-   go.disabled=true;check.onchange=()=>{go.disabled=!check.checked}
+   go.disabled=true;check.onchange=()=>{go.disabled=!check.checked||!!(hostCheck&&!hostCheck.checked)}
+   if(hostCheck)hostCheck.onchange=check.onchange
   }
   if(m.kind==='accepted'){info.textContent='접수 완료';status({phase:'running',id:m.id})}
   if(m.kind==='progress')info.textContent=m.step+'차 생성 중…'

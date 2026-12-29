@@ -1,7 +1,7 @@
 {
   "name": "루미모리 06",
   "identifier": "lm27_lab06",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "author": "Lumimory",
   "description": "연결 설정과 고정 예문 생성 시험 · 승인할 때만 모델 호출",
   "entry_backend": "dist/backend.js",
