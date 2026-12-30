@@ -164,7 +164,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.5':'06 · 기억 모델 연결 · 0.6.5')
+ el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.6':'06 · 기억 모델 연결 · 0.6.5')
  el(root,'div',longLab?'직접 넣은 글만 사용해요. 승인한 글은 외부 모델에 전송되고 원문과 기억이 서버 계정에 저장돼요. 시험용 글로 시작하세요.':'루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
@@ -191,7 +191,7 @@ export function setup(ctx){
  const output=el(root,'div')
  output.style.whiteSpace='pre-wrap'
  const shelf=longLab?shelfUI07(root,el,button,field,send):null
- let roles=[],fx,token=null,runId=null
+ let roles=[],fx,token=null,runId=null,unfinishedText
  function reset(){review.replaceChildren();token=null}
  function amount(x){return x==null?'미확인':Number(x).toLocaleString('ko-KR',{maximumFractionDigits:6})+'원'}
  const number=x=>x.value.trim()===''?null:Number(x.value)
@@ -243,8 +243,25 @@ export function setup(ctx){
   output.replaceChildren()
   if(!s)return
   runId=s.id
-  const label={running:'진행 중',done:'생성 완료',failed:'생성 또는 검증 실패',cancelled:'취소됨',unknown:'결과·과금 미확인',reviewed:'확인 처리됨'}
+  if(s.phase==='discarded'){
+   if(source&&source.value===unfinishedText)source.value=''
+   unfinishedText=undefined
+   reset()
+  }
+  const label={discarded:'작업을 버렸어요. 과금 기록은 남아 있어요.',running:'진행 중',done:'생성 완료',failed:'생성 또는 검증 실패',cancelled:'취소됨',unknown:'결과·과금 미확인',reviewed:'확인 처리됨'}
   el(output,'strong',label[s.phase]??'상태 확인 필요')
+  if(typeof panel08==='function'&&['unknown','failed','reviewed','cancelled'].includes(s.phase)){
+   unfinishedText=s.text
+   el(output,'p','완료하지 못한 작업이 있어요. 새 글을 시작하기 전에 이 작업을 마치거나 버려 주세요.')
+   if(s.text&&!s.saveOnly){
+    el(output,'p','같은 원문과 연결 설정으로 미리보기를 다시 열면 이어서 진행할 수 있어요.')
+    if(!source.value)button(output,'이전 원문 불러오기',()=>{
+     if(!source.value){source.value=s.text;reset();source.focus?.()}
+    })
+   }
+   if(s.job)button(output,'미완료 작업 버리기…',()=>{reset();send('discardPlan',{id:s.id})})
+   else el(output,'p','이전 버전 작업이에요. 같은 원문과 설정으로 미리보기를 열어 작업을 확인해 주세요.')
+  }
   if(s.saveOnly){
    el(output,'p','생성 결과가 남아 있어요. 공간이 부족하면 묶음을 정리한 뒤 저장하세요.')
    button(output,'저장만 다시 시도 · 모델 호출 없음',()=>send('save08',{id:s.id,confirm:true}))
@@ -280,6 +297,21 @@ export function setup(ctx){
   if(!m?.lm06)return
   if(m.kind==='ready'){show(m);status(m.status);if(longLab)send('shelf')}
   if(longLab&&['hits','shelf','options08','plan08','probePlan','probeResult','purgePlan'].includes(m.kind))shelf(m)
+  if(m.kind==='unfinished'){
+   reset();status(m.status)
+   info.textContent='미완료 작업이 있어요. 입력한 새 글은 전송하지 않았어요.'
+   output.scrollIntoView?.({block:'nearest'})
+  }
+  if(m.kind==='discardPlan'&&m.id===runId){
+   reset()
+   el(review,'strong','미완료 작업을 영구 삭제할까요?')
+   el(review,'p','저장된 원문과 중간 결과를 지우면 되돌릴 수 없어요. 이미 발생한 요금은 취소되지 않아요.')
+   if(m.saveOnly)el(review,'p','생성이 끝났어요. 취소하면 모델을 다시 부르지 않고 저장만 할 수 있어요.')
+   if(m.unknown)el(review,'p','요청 결과가 불확실해요. 공급자 사용 내역을 확인하세요.')
+   button(review,'취소',reset)
+   button(review,'원문과 작업 삭제 확인',()=>{reset();send('discard08',{token:m.token,confirm:true})})
+   review.scrollIntoView?.({block:'nearest'})
+  }
   if(m.kind==='preview'){
    if(longLab&&source.value!==m.sample){reset();info.textContent='원문이 바뀌었어요. 다시 확인하세요.';return}
    reset();token=m.token;info.textContent='설정 저장 완료 · 모델 호출 0회'

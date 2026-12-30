@@ -100,6 +100,7 @@ function rank(rows            , query        , limit        )        {
   const docs = rows.map(row=>{
     const fields=[row.text,...row.cues]
     const tf=new Map               ()
+    const interior=new Set        ()
     const add=(w       )=>{if(q.has(w))tf.set(w,(tf.get(w)??0)+1)}
     let len=0
     for(const w of wordsOf(fields.join(' '))){
@@ -120,9 +121,12 @@ function rank(rows            , query        , limit        )        {
       if(pair)for(let i=1;i<w.length;i++){
        const bigram=w.slice(i-1,i+1)
        if(!q.has('='+bigram)||i===1)add(bigram)
+
+       else if(i<w.length-1||!/[이가은는을를]$/.test(bigram))interior.add(bigram)
       }
     }
     const exact=!!phrase&&fields.some(t=>phrase.test(t.normalize('NFKC')))
+    for(const w of interior)if(!tf.has(w))tf.set(w,0.2)
     for (const w of tf.keys()) df.set(w,(df.get(w)??0)+1)
     return {row,tf,len,exact}
   })
@@ -132,7 +136,7 @@ function rank(rows            , query        , limit        )        {
     for(const [term,n] of tf) {
       const count=df.get(term) 
       const weight=Math.log(1+(docs.length-count+0.5)/(count+0.5))
-      score+=weight*n*2.2/(n+1.2*(0.25+0.75*len/mean))
+      score+=weight*n*2.2/(Math.max(1,n)+1.2*(0.25+0.75*len/mean))
     }
     if(exact)score=score*1.3+0.5
     return {row,score}
@@ -1093,6 +1097,7 @@ async function recover08(load){
 }
 async function manage08(user,m,load,save,session){
  const s=await recover08(load)
+ if(m.action==='discardPlan'||m.action==='discard08')return discard08(user,m,s,load,save,session)
  if(m.action==='save08'){
   require06(s?.saveOnly&&s.id===m.id&&m.confirm===true,'APPROVAL')
   const j=await readJob08(load,s.job)
@@ -1144,10 +1149,15 @@ function scope08(user){
 const block08=(user,id)=>digest06([...scope08(user),id])
 
 async function clean08(user,load,save){
- const {branch,row,parent,at,cache}=await load(journal08)
+ const {branch,row,parent,at,cache,discard}=await load(journal08)
  const {store}=storage06(user)
  async function remove(path){if(await store.exists(path))await store.delete(path)}
  const doc=await read07(load),h=doc.heads.find(x=>x.id===branch)
+ if(discard){
+  require06(!h&&!doc.heads.some(x=>x.parent===branch),'SHARED')
+  const s=await load(statusPath)
+  require06(s?.id===branch&&(s.phase==='discarded'||s.job===discard.job&&unfinished08(s)),'STALE')
+ }
  if(h){
   if(row){
    const i=h.rows.findIndex(r=>r.id===row)
@@ -1161,10 +1171,27 @@ async function clean08(user,load,save){
  if(!parent){
   const dir='lm27/'+await digest06(scope08(user))+'/',path=dir+'head.json'
   const block=await block08(user,branch),prefix='lm05-'+block+'-'
+  if(discard){
+   const j=await readJob08(load,discard.job)
+   if(j){
+    require06(j.block===block,'STORAGE')
+
+    for(const [i,u] of (j.units??[]).entries()){
+     const p=j.paragraphs[i]
+     const evidence={id:prefix+(i+1),revision:j.generation,eventAt:i+1,text:p.en+'\n'+u.ko,cues:p.cues,
+      known:u.known.map(k=>({reader:j.readers[k.reader-1],at:k.at}))}
+     await remove(dir+await digest06(evidence)+'.json')
+    }
+   }
+   const pending=await load(dir+'pending.json').catch(()=>null)
+   if(pending&&await digest(pending.body)===pending.digest&&JSON.parse(pending.body).blocks?.[block]?.job===discard.job)
+    await remove(dir+'pending.json')
+  }
   const env=await load(path)
   if(env){
    require06(await digest(env.body)===env.digest,'STORAGE')
    const manifest=JSON.parse(env.body),job=manifest.blocks?.[block]?.job
+   if(discard&&job)require06(job===discard.job,'STORAGE')
    if(job){
     const j=await readJob08(load,job),jp='lm27/jobs/'+job+'.json'
     if(row&&j){
@@ -1184,25 +1211,38 @@ async function clean08(user,load,save){
    await save(path,{body,digest:await digest(body)})
   }
   const s=await load(statusPath)
-  if(s?.id===branch){finish08(s);delete s.ko;delete s.count;await save(statusPath,s)}
+  if(discard){
+   const path='lm27/jobs/'+discard.job+'.json'
+
+   await remove(bookPath+'.tmp')
+   await remove(path+'.tmp')
+   await remove(path)
+   const {id,models,fx,bills,totals,steps}=s
+   await save(statusPath,{id,phase:'discarded',models,fx,bills,totals,steps})
+  }else if(s?.id===branch){finish08(s);delete s.ko;delete s.count;await save(statusPath,s)}
  }
  if(cache){
   const registry=registry08(cache.root)
-  for(const key of await load(registry)??[]){
-   require06(/^[a-f0-9]{64}$/.test(key),'STORAGE')
+  const keys=await cacheJSON08(store,registry)
+  const retained=[]
+  for(const key of new Set(Array.isArray(keys)?keys:[])){
+   if(typeof key!=='string'||!/^[a-f0-9]{64}$/.test(key))continue
    const file='lm07/i8-'+key+'.json'
    if(cache.whole)await remove(file)
    else{
-    const data=await load(file)
-    if(data){
-     require06(data.sum===await digest06(data.state),'STORAGE')
+    const data=await cacheJSON08(store,file)
+    if(!await validCache08(data,key))await remove(file)
+    else{
      for(const hash of cache.hashes)delete data.state.docs[hash]
      await save(file,{state:data.state,sum:await digest06(data.state)})
+     retained.push(key)
     }
    }
    await remove(file+'.tmp')
   }
-  if(cache.whole)await remove(registry)
+  if(!retained.length)await remove(registry)
+  else await save(registry,retained)
+  await remove(registry+'.tmp')
  }
  await remove(journal08)
 }
@@ -1225,6 +1265,50 @@ async function cacheRemoval08(doc,head,target){
   for(const v of [r,r.previous])if(v)bucket.add([v.en+(v.ko?'\n'+v.ko:''),...v.cues].join(' '))
  }
  return {root,hashes:await Promise.all([...drop].filter(x=>!keep.has(x)).map(digest))}
+}
+
+async function cacheJSON08(store,path){
+ if(!await store.exists(path))return null
+ const raw=await store.read(path)
+ try{return JSON.parse(raw)}catch{return null}
+}
+async function validCache08(data,key){
+ const s=data?.state
+ if(s?.key!==key||!Number.isInteger(s.size)||s.size<0||s.size>16384||
+  !s.docs||!s.queries||typeof s.pending!=='boolean'||await digest06(s)!==data.sum)return false
+ for(const [bucket,format] of [[s.docs,'i8'],[s.queries,'f32']]){
+  if(typeof bucket!=='object'||Array.isArray(bucket))return false
+  for(const [hash,vec] of Object.entries(bucket)){
+   if(!/^[a-f0-9]{64}$/.test(hash))return false
+   try{norm(unpackVector(vec,format,s.size))}catch{return false}
+  }
+ }
+ return true
+}
+function unfinished08(s){
+ return !!s&&['running','unknown','reviewed','failed','cancelled'].includes(s.phase)
+}
+const discardTickets08=new Map()
+async function discard08(user,m,s,load,save,session){
+ const plan=discardTickets08.get(user)
+ discardTickets08.delete(user)
+ const planning=m.action==='discardPlan'
+ if(!planning)require06(plan&&plan.token===m.token&&plan.session===session&&
+  plan.until>Date.now()&&m.confirm===true,'PREVIEW')
+ require06(unfinished08(s)&&s.job&&(!planning||s.id===m.id),'STALE')
+ const doc=await read07(load)
+ require06(!doc.heads.some(h=>h.id===s.id||h.parent===s.id),'SHARED')
+ const stamp=await digest06(s)
+ if(planning){
+  const token=crypto.randomUUID()
+  discardTickets08.set(user,{session,token,stamp,until:Date.now()+300000})
+  return {kind:'discardPlan',token,id:s.id,saveOnly:!!s.saveOnly,unknown:['running','unknown'].includes(s.phase)}
+ }
+ require06(plan.stamp===stamp,'STALE')
+ previews.delete(user)
+ await save(journal08,{branch:s.id,discard:{job:s.job}})
+ await clean08(user,load,save)
+ return {kind:'status',status:await load(statusPath)}
 }
 
 
@@ -1394,10 +1478,17 @@ async function probe08(user,base,session,connection,ticket,usable,load,save){
  const send=(texts,d)=>embed08(c,usable,host.embeddings,user,texts,'passage',()=>calls++,d)
  try{
   const many=await send(samples),size=many[0].length
+  const batch=many.map(norm),scores=[]
   for(const [i,text] of samples.entries()){
-   const [v]=await send([text],size)
-   const matches=many.map(w=>w.every((x,k)=>Math.abs(x-v[k])<=1e-6+1e-5*Math.abs(v[k])))
-   if(!matches[i]||matches.filter(Boolean).length!==1)throw new VectorIssue('단건과 값·순서 불일치 또는 구분 불가')
+   const [v]=await send([text],size),single=norm(v)
+   const row=batch.map(w=>w.reduce((sum,x,k)=>sum+x*single[k],0))
+   if(row[i]<0.999)throw new VectorIssue('같은 문장의 코사인 유사도가 0.999 미만이에요.')
+   scores.push(row)
+  }
+
+  for(const [i,row] of scores.entries())for(const [j,value] of row.entries()){
+   if(i!==j&&Math.min(row[i],scores[j][j])-value<0.001)
+    throw new VectorIssue('문장별 코사인 유사도 차이가 0.001 미만이라 순서를 확인할 수 없어요.')
   }
   await save(pref.path,{...pref,size})
   return {...base,kind:'probeResult',ok:true,calls,note:size+'차원 · 묶음 사용 가능'}
@@ -1433,7 +1524,7 @@ async function execute06(user,job,signal,send){
  const hub=durableHub(store,async()=>({scope,read:true,write:true,readers:source.readers,cutoff:source.cutoff}))
  const run=generationService(store,hub)
  const status={phase:'running',id:token,version:job.version,models:picked.map(p=>p.model),
-  bills:resume?[...resume.bills]:[],steps:resume?['received']:[],fx:config.fx}
+  bills:[...(resume?.bills??job.retryFirst?.bills??[])],steps:resume?['received']:[],fx:config.fx}
  if(actions08.length)Object.assign(status,{job:plan.id,text:job.text})
  if(resume){status.en=resume.en;status.cues=resume.cues}
  const check=async step=>{
@@ -1498,7 +1589,7 @@ async function execute06(user,job,signal,send){
  await save(statusPath,status)
  send({kind:'accepted',id:token})
  try{
-  const result=await run(plan.id,hooks,{signal,timeoutMs:longLab?180000:90000,retry:resume?2:undefined,acknowledgeUnknown:!!resume})
+  const result=await run(plan.id,hooks,{signal,timeoutMs:longLab?180000:90000,retry:resume?2:job.retryFirst?1:undefined,acknowledgeUnknown:!!(resume||job.retryFirst)})
   if(longLab){
    if(actions08.length){status.saveOnly=true;await save(statusPath,status)}
    await append07(user,load,save,source,result)
@@ -1521,7 +1612,7 @@ async function execute06(user,job,signal,send){
  await save(statusPath,status)
  return status
 }
-const actions08=typeof hybrid08==='function'?['list08','plan08','run08','probePlan','probeRun','purgePlan','purge08','save08']:[]
+const actions08=typeof hybrid08==='function'?['list08','plan08','run08','probePlan','probeRun','purgePlan','purge08','save08','discardPlan','discard08']:[]
 host.onFrontendMessage(async(m,user,session)=>{
  if(typeof user!=='string'||!user.trim()||!m||!['load','preview','start','status','cancel','ack',...actions08,...(longLab?libraryActions:[])].includes(m.action))return
  const send=data=>host.sendToFrontend({lm06:true,...data},user,session?{frontendSessionId:session}:undefined)
@@ -1547,11 +1638,16 @@ host.onFrontendMessage(async(m,user,session)=>{
   try{
    if(actions08.length){
     if(await load(journal08))await clean08(user,load,save)
-    if(['purgePlan','purge08','save08'].includes(action))return send(await manage08(user,m,load,save,session))
+    if(['purgePlan','purge08','save08','discardPlan','discard08'].includes(action))return send(await manage08(user,m,load,save,session))
    }
    if(actions08.includes(action))return send(await hybrid08(user,m,load,save,session))
    if(longLab&&libraryActions.includes(action))return send(await shelf07(user,m,load,save))
    const last=actions08.length?await recover08(load):await load(statusPath)
+   if(actions08.length&&action==='preview'&&unfinished08(last)){
+    previews.delete(user)
+    if(last.saveOnly||['unknown','running'].includes(last.phase)||last.text!=null&&last.text!==m.text)
+     return send({kind:'unfinished',status:{...last,phase:last.phase==='running'?'unknown':last.phase}})
+   }
    require06(!last?.saveOnly,'PENDING')
    if(action==='ack'){
     require06(last&&['unknown','running'].includes(last.phase)&&m.id===last.id&&m.confirm===true,'APPROVAL')
@@ -1574,11 +1670,15 @@ host.onFrontendMessage(async(m,user,session)=>{
 
     const token=crypto.randomUUID(),version=await digest06([config,picked,text])
     if(actions08.length){
-     if(last&&!last.job&&last.version===version&&['failed','reviewed','cancelled'].includes(last.phase)){
+     if(unfinished08(last)&&last.version!==version)return send({kind:'unfinished',status:last})
+     if(unfinished08(last)&&!last.job&&last.version===version&&['failed','reviewed','cancelled'].includes(last.phase)){
       const id=(await planGeneration(source08(user,last.id,version,split07(text),picked))).id
       const j=await readJob08(load,id)
-      if(j?.paragraphs){
+      if(j){
        last.job=id;last.text=text
+       await save(statusPath,last)
+      }
+      if(j?.paragraphs){
        checkpoint08(last,j)
        if(last.bills.length<j.receipts.length)last.bills.push({step:2,unknown:true})
        totals08(last)
@@ -1591,7 +1691,7 @@ host.onFrontendMessage(async(m,user,session)=>{
     }
     await save(cfgPath,config)
     const resume=last?.en&&['failed','reviewed','cancelled'].includes(last.phase)&&last.version===version&&last.bills?.[0]?last:null
-    previews.set(user,{token,config,picked,version,resume,session,text,maxTokens,limits,expires:Date.now()+300000})
+    previews.set(user,{retryFirst:actions08.length&&unfinished08(last)&&!resume?last:null,token,config,picked,version,resume,session,text,maxTokens,limits,expires:Date.now()+300000})
     return send({kind:'preview',token,sample:text,count,maxTokens,limits,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
      outputEstimate:amount06(config.roles[i],0,limits[i]),estimate:longLab?null:amount06(config.roles[i],i===0?400:1000,768)}))})
    }
@@ -1601,7 +1701,7 @@ host.onFrontendMessage(async(m,user,session)=>{
    previews.delete(user)
    require06(await digest06([plan.config,await resolve06(host,user,plan.config),plan.text])===plan.version,'CHANGED')
    if(actions08.length)await room08(load,plan.text,plan.limits,split07(plan.text).length)
-   if(plan.resume)plan.token=plan.resume.id
+   if(plan.resume||plan.retryFirst)plan.token=(plan.resume||plan.retryFirst).id
    const controller=new AbortController()
    active.set(user,{controller,token:plan.token})
    try{finished=await execute06(user,plan,controller.signal,send)}
