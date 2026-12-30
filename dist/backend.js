@@ -1217,8 +1217,7 @@ async function clean08(user,load,save){
    await remove(bookPath+'.tmp')
    await remove(path+'.tmp')
    await remove(path)
-   const {id,models,fx,bills,totals,steps}=s
-   await save(statusPath,{id,phase:'discarded',models,fx,bills,totals,steps})
+   await save(statusPath,discardedStatus08(s))
   }else if(s?.id===branch){finish08(s);delete s.ko;delete s.count;await save(statusPath,s)}
  }
  if(cache){
@@ -1288,6 +1287,12 @@ async function validCache08(data,key){
 function unfinished08(s){
  return !!s&&['running','unknown','reviewed','failed','cancelled'].includes(s.phase)
 }
+function discardedStatus08(s){
+ const {id,models,fx,totals,steps}=s
+ const cleared={id,phase:'discarded',models,fx,bills:history08(s),totals,steps}
+ if(!totals&&cleared.bills.length)totals08(cleared)
+ return cleared
+}
 const discardTickets08=new Map()
 async function discard08(user,m,s,load,save,session){
  const plan=discardTickets08.get(user)
@@ -1295,20 +1300,139 @@ async function discard08(user,m,s,load,save,session){
  const planning=m.action==='discardPlan'
  if(!planning)require06(plan&&plan.token===m.token&&plan.session===session&&
   plan.until>Date.now()&&m.confirm===true,'PREVIEW')
- require06(unfinished08(s)&&s.job&&(!planning||s.id===m.id),'STALE')
+ require06(unfinished08(s)&&s.id&&(!planning||s.id===m.id),'STALE')
  const doc=await read07(load)
  require06(!doc.heads.some(h=>h.id===s.id||h.parent===s.id),'SHARED')
  const stamp=await digest06(s)
  if(planning){
   const token=crypto.randomUUID()
-  discardTickets08.set(user,{session,token,stamp,until:Date.now()+300000})
-  return {kind:'discardPlan',token,id:s.id,saveOnly:!!s.saveOnly,unknown:['running','unknown'].includes(s.phase)}
+  const key=s.job||await legacyKey08(user,s.id,load)
+  discardTickets08.set(user,{session,token,stamp,key,until:Date.now()+300000})
+  return {kind:'discardPlan',token,id:s.id,statusOnly:!key,saveOnly:!!s.saveOnly,unknown:['running','unknown'].includes(s.phase)}
  }
  require06(plan.stamp===stamp,'STALE')
  previews.delete(user)
+ if(!plan.key){
+  const cleared=discardedStatus08(s)
+  await save(statusPath,cleared)
+  return {kind:'status',status:cleared}
+ }
+ if(!s.job){
+  require06(plan.key===await legacyKey08(user,s.id,load),'STALE')
+  s.job=plan.key
+  await save(statusPath,s)
+ }
  await save(journal08,{branch:s.id,discard:{job:s.job}})
  await clean08(user,load,save)
  return {kind:'status',status:await load(statusPath)}
+}
+
+
+
+function version08(text,picked){
+ return digest06(['08b-v2',text,picked[0].id,picked[0].model,picked[1].version])
+}
+function history08(s){
+ return (s?.bills??[]).map((b,i)=>{
+  const step=b.step??Math.min(i+1,2)
+  return {step,model:s.models?.[step-1]??null,fx:s.fx??null,...b}
+ })
+}
+async function resolvePlan08(user,config,first){
+ if(!first)return resolve06(host,user,config)
+ const [second]=await resolve06(host,user,{roles:[config.roles[1]]})
+ return [first,second]
+}
+async function verifyPlan08(user,job){
+ const live=await resolvePlan08(user,job.config,job.first)
+ require06(live.every((p,i)=>p.version===job.picked[i].version),'CHANGED')
+ return live
+}
+
+
+async function restoreLegacy08(user,s,text,load,save){
+ const cfg=await load(cfgPath)
+ if(!cfg?.roles||!s.models||!s.version)return false
+ const binding=cfg.roles.map((r,i)=>({id:r.id,model:s.models[i]}))
+ const source=source08(user,s.id,s.version,split07(text),binding)
+ const plan=await planGeneration(source)
+ const j=await readJob08(load,plan.id)
+ if(!j||j.block!==plan.block)return false
+ s.job=j.id;s.text=text
+ if(j.paragraphs)checkpoint08(s,j)
+ if(j.units)s.saveOnly=true
+ s.bills=history08(s)
+ for(const r of j.receipts.slice(s.bills.length))s.bills.push({step:r.step,model:r.model,fx:s.fx,unknown:true})
+ totals08(s)
+ await save(statusPath,s)
+ return true
+}
+async function firstResult08(user,s,load){
+ const j=await readJob08(load,s.job)
+ if(!j?.paragraphs){
+  require06(!s.en,'STORAGE')
+  return null
+ }
+ const first=j.receipts.find(r=>r.step===1&&r.state==='ok')
+ require06(first&&!j.units&&!j.published&&j.block===await block08(user,s.id),'STORAGE')
+ return {id:first.connection,model:first.model,name:'저장된 1차 정본'}
+}
+
+
+
+const switchPath08='lm07/plan-switch.json'
+async function switchJob08(user,load,save){
+ const change=await load(switchPath08)
+ if(!change)return
+ const {id,from,to,version}=change
+ const s=await load(statusPath),{store}=storage06(user)
+ require06(unfinished08(s)&&s.id===id&&[from,to].includes(s.job)&&from!==to&&
+  [from,to].every(x=>/^[a-f0-9]{64}$/.test(x)),'STALE')
+ const file=k=>'lm27/jobs/'+k+'.json'
+ if(s.job===from){
+  const j=await readJob08(load,from)
+  require06(j?.paragraphs&&!j.units&&!j.published&&j.block===await block08(user,id),'STORAGE')
+  const next={...j,id:to}
+  await save(file(to),{job:next,digest:await digest06(next)})
+  await save(statusPath,{...s,job:to,version})
+ }
+ for(const p of [file(from)+'.tmp',file(from),switchPath08])if(await store.exists(p))await store.delete(p)
+}
+async function prepareResume08(user,load,save,s,source,plan){
+ const j=await readJob08(load,s.job)
+ require06(j?.paragraphs&&!j.units&&!j.published&&j.block===plan.block&&
+  JSON.stringify(split07(s.text))===JSON.stringify(source.segments),'STORAGE')
+ await planGeneration(source,j.paragraphs)
+ if(plan.id===s.job)return
+ await save(switchPath08,{id:s.id,from:s.job,to:plan.id,version:source.permissionVersion})
+ await switchJob08(user,load,save)
+}
+
+
+
+async function legacyKey08(user,id,load){
+ const block=await block08(user,id)
+ const dir='lm27/'+await digest06(scope08(user))+'/'
+ const env=await load(dir+'head.json').catch(()=>null)
+ if(env&&typeof env.body==='string'&&await digest(env.body)===env.digest){
+  const linked=JSON.parse(env.body).blocks?.[block]?.job
+  if(linked&&/^[a-f0-9]{64}$/.test(linked))return linked
+ }
+ if(typeof host.userStorage.list!=='function')return null
+ let names
+ try{names=await host.userStorage.list('lm27/jobs',user)}catch{return null}
+ if(!Array.isArray(names))return null
+ let found=null
+ for(const name of names){
+  if(typeof name!=='string')continue
+  const key=/^(?:lm27\/jobs\/)?([a-f0-9]{64})\.json$/.exec(name)?.[1]
+  if(!key)continue
+  const j=await readJob08(load,key).catch(()=>null)
+  if(j?.block!==block)continue
+  if(found&&found!==key)return null
+  found=key
+ }
+ return found
 }
 
 
@@ -1521,15 +1645,16 @@ async function execute06(user,job,signal,send){
   readers:longLab?['owner']:['Mira'],segments:segments??[{ref:'sample',text:sample,at:1,known:[{reader:'Mira',at:1}]}],
   binding:picked.map(p=>({connection:p.id,model:p.model}))}
  const plan=await planGeneration(source)
+ if(actions08.length&&resume)await prepareResume08(user,load,save,resume,source,plan)
  const hub=durableHub(store,async()=>({scope,read:true,write:true,readers:source.readers,cutoff:source.cutoff}))
  const run=generationService(store,hub)
  const status={phase:'running',id:token,version:job.version,models:picked.map(p=>p.model),
-  bills:[...(resume?.bills??job.retryFirst?.bills??[])],steps:resume?['received']:[],fx:config.fx}
+  bills:actions08.length?history08(resume??job.retryFirst):[...(resume?.bills??[])],steps:resume?['received']:[],fx:config.fx}
  if(actions08.length)Object.assign(status,{job:plan.id,text:job.text})
  if(resume){status.en=resume.en;status.cues=resume.cues}
  const check=async step=>{
   signal.throwIfAborted()
-  const live=await resolve06(host,user,config)
+  const live=actions08.length?await resolvePlan08(user,config,job.first):await resolve06(host,user,config)
   require06(live.every((p,i)=>p.version===picked[i].version),'CHANGED')
   signal.throwIfAborted()
   return live[step-1]
@@ -1548,7 +1673,7 @@ async function execute06(user,job,signal,send){
    }
    status.steps.push('pending')
    if(actions08.length){
-    status.bills.push({step,unknown:true,cap:job.limits[step-1]})
+    status.bills.push({step,model:p.model,connection:p.id,fx:config.fx,unknown:true,cap:job.limits[step-1]})
     totals08(status)
    }
    await save(statusPath,status)
@@ -1566,8 +1691,9 @@ async function execute06(user,job,signal,send){
    }
    stageSignal.throwIfAborted()
    const bill=bill06(p,result.usage,config.roles[step-1],config.fx)
+   const reported=[result.usage?.provider_raw?.model,result.model].find(v=>typeof v==='string'&&v.trim()&&v.length<=256)
    if(actions08.length)status.bills.pop()
-   status.bills.push({step,...bill,cap:job.limits[step-1],ms:Date.now()-began})
+   status.bills.push({step,model:reported?.trim()||p.model,requestedModel:p.model,reported:!!reported,connection:p.id,fx:config.fx,...bill,cap:job.limits[step-1],ms:Date.now()-began})
    if(actions08.length)totals08(status)
    status.steps[step-1]='received'
    await save(statusPath,status)
@@ -1637,6 +1763,7 @@ host.onFrontendMessage(async(m,user,session)=>{
   let finished
   try{
    if(actions08.length){
+    await switchJob08(user,load,save)
     if(await load(journal08))await clean08(user,load,save)
     if(['purgePlan','purge08','save08','discardPlan','discard08'].includes(action))return send(await manage08(user,m,load,save,session))
    }
@@ -1658,40 +1785,39 @@ host.onFrontendMessage(async(m,user,session)=>{
    require06(!['unknown','running'].includes(last?.phase),'PENDING')
    if(action==='preview'){
     previews.delete(user)
-    const config=options06(m.config)
-    const picked=await resolve06(host,user,config)
     const text=longLab?m.text:sample
     const count=longLab?split07(text).length:1
+    const pending=actions08.length&&unfinished08(last)
+    let first=null
+    if(pending){
+     if(!last.job&&!await restoreLegacy08(user,last,text,load,save))return send({kind:'unfinished',status:last})
+     if(last.saveOnly)return send({kind:'status',status:last})
+     require06(last.text===text,'STALE')
+     first=await firstResult08(user,last,load)
+    }
+    const raw=m.config
+    const config=options06(first&&!raw.roles[0]?.id?{...raw,roles:[{id:first.id},raw.roles[1]]}:raw)
+    const picked=actions08.length?await resolvePlan08(user,config,first):await resolve06(host,user,config)
     if(longLab)require06((await read07(load)).heads.length<32,'FULL')
     const maxTokens=longLab?Math.min(8192,Math.max(1536,Math.ceil(text.length/2)+count*120)):768
     const requested=actions08.length?(m.limits??[0,0]):[0,0]
     require06(Array.isArray(requested)&&requested.length===2&&[requested[0],requested[1]].every(n=>[0,1536,2048,3072,4096,6144,8192].includes(n)),'RANGE')
     const limits=requested.map(n=>n||maxTokens)
 
-    const token=crypto.randomUUID(),version=await digest06([config,picked,text])
+    const token=crypto.randomUUID()
+    let version=actions08.length?await version08(text,picked):await digest06([config,picked,text])
     if(actions08.length){
-     if(unfinished08(last)&&last.version!==version)return send({kind:'unfinished',status:last})
-     if(unfinished08(last)&&!last.job&&last.version===version&&['failed','reviewed','cancelled'].includes(last.phase)){
-      const id=(await planGeneration(source08(user,last.id,version,split07(text),picked))).id
-      const j=await readJob08(load,id)
-      if(j){
-       last.job=id;last.text=text
-       await save(statusPath,last)
-      }
-      if(j?.paragraphs){
-       checkpoint08(last,j)
-       if(last.bills.length<j.receipts.length)last.bills.push({step:2,unknown:true})
-       totals08(last)
-       if(j.units)last.saveOnly=true
-       await save(statusPath,last)
-       if(last.saveOnly)return send({kind:'status',status:last})
-      }
+     if(pending&&!first&&last.version!==version){
+      if(last.version!==await digest06([await load(cfgPath),picked,text]))return send({kind:'unfinished',status:last})
+      version=last.version
      }
      await room08(load,text,limits,count)
     }
     await save(cfgPath,config)
-    const resume=last?.en&&['failed','reviewed','cancelled'].includes(last.phase)&&last.version===version&&last.bills?.[0]?last:null
-    previews.set(user,{retryFirst:actions08.length&&unfinished08(last)&&!resume?last:null,token,config,picked,version,resume,session,text,maxTokens,limits,expires:Date.now()+300000})
+    const oldResume=!actions08.length&&last?.en&&['failed','reviewed','cancelled'].includes(last.phase)&&last.version===version&&last.bills?.[0]?last:null
+    const resume=first?last:oldResume
+    previews.set(user,{first,stamp:pending?await digest06(last):null,retryFirst:pending&&!first?last:null,
+     token,config,picked,version,resume,session,text,maxTokens,limits,expires:Date.now()+300000})
     return send({kind:'preview',token,sample:text,count,maxTokens,limits,resume:resume?.en??null,roles:picked.map((p,i)=>({model:p.model,provider:p.provider,name:p.name,delegated:p.delegated===true,url:p.url,route:config.roles[i].route,
      outputEstimate:amount06(config.roles[i],0,limits[i]),estimate:longLab?null:amount06(config.roles[i],i===0?400:1000,768)}))})
    }
@@ -1699,7 +1825,10 @@ host.onFrontendMessage(async(m,user,session)=>{
    require06(plan&&plan.token===m.token&&plan.session===session&&Date.now()<plan.expires&&m.confirm===true,'PREVIEW')
    if(plan.picked.some(p=>p.delegated))require06(m.confirmHost===true,'APPROVAL')
    previews.delete(user)
-   require06(await digest06([plan.config,await resolve06(host,user,plan.config),plan.text])===plan.version,'CHANGED')
+   if(actions08.length){
+    if(plan.stamp)require06(await digest06(last)===plan.stamp,'STALE')
+    await verifyPlan08(user,plan)
+   }else require06(await digest06([plan.config,await resolve06(host,user,plan.config),plan.text])===plan.version,'CHANGED')
    if(actions08.length)await room08(load,plan.text,plan.limits,split07(plan.text).length)
    if(plan.resume||plan.retryFirst)plan.token=(plan.resume||plan.retryFirst).id
    const controller=new AbortController()
