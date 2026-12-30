@@ -1438,6 +1438,17 @@ async function legacyKey08(user,id,load){
 
 
 const tickets08=new Map()
+
+
+function format08(c){
+ return /^(?:(?:google|models|publishers\/google\/models)\/)?gemini-embedding-2(?:-preview)?$/i.test(c.model.trim())
+  ?'gemini-embedding-2-search-v1':null
+}
+function input08(format,type,text){
+ if(!format)return text
+ const prefix=type==='query'?'task: search result | query: ':'title: none | text: '
+ return text.trimStart().startsWith(prefix)?text:prefix+text
+}
 async function hybrid08(user,m,load,save,session){
  const api=host.embeddings
  const ticket=tickets08.get(user)
@@ -1479,7 +1490,10 @@ async function hybrid08(user,m,load,save,session){
    if(n>=doc.heads.length)throw Error('STORAGE')
    root=doc.heads.find(h=>h.id===root.parent)
   }
-  let key=await digest(JSON.stringify([1,user,root.id,c.id,c.provider,c.model,c.dimensions]))
+  const format=format08(c)
+  const identity=[1,user,root.id,c.id,c.provider,c.model,c.dimensions]
+  if(format)identity.push(format)
+  let key=await digest06(identity)
   let path='lm07/i8-'+key+'.json'
   let file=await load(path)
   if(file?.state.binding&&file.state.binding!==pref.key){
@@ -1505,14 +1519,18 @@ async function hybrid08(user,m,load,save,session){
   const qkey=await digest(query)
   const missing=[...new Map(rows.filter(r=>!state.docs[r.hash]).map(r=>[r.hash,r])).values()]
   const questions=Number(!state.queries[qkey]),count=Math.ceil(missing.length/width)+questions
-  const stamp=file?.sum??''
+  const documents=missing.map(r=>({hash:r.hash,input:input08(format,'passage',r.input)}))
+  const question={hash:qkey,input:input08(format,'query',query)}
+  const inputs=documents.map(r=>r.input)
+  if(questions)inputs.push(question.input)
+  if(inputs.some(text=>text.length>8192))return local('전송할 문단이 8,192자를 넘어요.')
+  const stamp=await digest06([file?.sum??'',key,inputs])
   if(run&&stamp!==ticket.stamp)throw Error('PLAN')
   if(count&&!run){
-   if(missing.some(r=>r.input.length>8192))return local('색인 문단이 8,192자를 넘어요.')
    const token=crypto.randomUUID()
    tickets08.set(user,{token,session,probe:false,width,limit:count,params:{...base,query,cutoff,connection,minScore,batch:p.batch},sig:binding08(c),stamp,until:Date.now()+300000})
    return {...base,kind:'plan08',token,count,questions,width,documents:missing.length,model:c.model,
-    inputs:[...missing.map(r=>r.input),...(!state.queries[qkey]?[query]:[])],pending:state.pending}
+    format,inputs,pending:state.pending}
   }
   if(state.pending&&count&&m.ack!==true)throw Error('PLAN')
   if(pref.minScore!==minScore)await save(pref.path,{...pref,minScore})
@@ -1538,8 +1556,8 @@ async function hybrid08(user,m,load,save,session){
    state.pending=false
    await commit()
   }
-  for(let i=0;i<missing.length;i+=width)await submit(missing.slice(i,i+width),'passage')
-  if(questions)await submit([{input:query,hash:qkey}],'query')
+  for(let i=0;i<documents.length;i+=width)await submit(documents.slice(i,i+width),'passage')
+  if(questions)await submit([question],'query')
   const v=norm(unpackVector(state.queries[qkey],'f32',state.size))
   const order=rows.map(r=>{
    const w=norm(unpackVector(state.docs[r.hash],'i8',state.size))
@@ -1556,9 +1574,10 @@ function binding08(c){
 }
 async function settings08(c,load,save){
  const path='lm07/embed-'+await digest06(c.id)+'.json',key=await digest(binding08(c))
- const old=await load(path)
- if(old?.key===key)return {...old,path}
- const pref={path,key,size:0,minScore:0}
+ const old=await load(path),format=format08(c)
+ if(old?.key===key&&(old.format??null)===format)return {...old,path}
+ const pref={path,key,size:0,minScore:old?.key===key?old.minScore:0}
+ if(format)pref.format=format
  if(old)await save(path,pref)
  return pref
 }
@@ -1591,7 +1610,8 @@ async function probe08(user,base,session,connection,ticket,usable,load,save){
  const c=(await usable()).find(x=>x.id===connection)
  require06(c&&(!ticket||ticket.sig===binding08(c)),'CHANGED')
  const pref=await settings08(c,load,save)
- const samples=['고양이가 창가에서 낮잠을 잔다.','우주선이 달에 착륙했다.','양파를 썰어 국을 끓였다.']
+ const format=format08(c)
+ const samples=['고양이가 창가에서 낮잠을 잔다.','우주선이 달에 착륙했다.','양파를 썰어 국을 끓였다.'].map(s=>input08(format,'passage',s))
  if(!ticket){
   const token=crypto.randomUUID()
   tickets08.set(user,{token,session,probe:true,params:{...base,connection},sig:binding08(c),until:Date.now()+300000})

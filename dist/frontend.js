@@ -58,7 +58,9 @@ function panel08(box,el,field,button,send,guard,before,query,results){
   }
   if(m.kind==='plan08'){
    el(area,'p',m.model+' · 새 문서 '+m.documents+'건 + 질문 '+m.questions+'건 · '+(m.width>1?'최대 8건씩':'단건')+' · 최대 '+m.count+'회 요청, 과금 가능')
+   if(m.format)el(area,'small','Gemini Embedding 2 검색 형식 v1 · 기존 무접두어 색인과 분리해요. 새 문서는 승인 후 다시 임베딩돼요.')
    const details=el(area,'details')
+   details.style.whiteSpace='pre-wrap'
    el(details,'summary','외부로 보낼 내용 확인')
    for(const input of m.inputs)el(details,'p',input)
    if(m.pending)el(area,'strong','이전 요청 결과가 불확실해요. 중복 과금 가능성을 확인한 뒤 진행하세요.')
@@ -164,7 +166,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.7':'06 · 기억 모델 연결 · 0.6.5')
+ el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.8':'06 · 기억 모델 연결 · 0.6.5')
  el(root,'div',longLab?'직접 넣은 글만 사용해요. 승인한 글은 외부 모델에 전송되고 원문과 기억이 서버 계정에 저장돼요. 시험용 글로 시작하세요.':'루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){
