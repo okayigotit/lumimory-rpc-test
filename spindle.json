@@ -1,9 +1,9 @@
 {
   "name": "루미모리 08-C 검색 시험",
   "identifier": "lm27_lab08c",
-  "version": "0.8.11",
+  "version": "0.8.12",
   "author": "Lumimory",
-  "description": "극장일지 · 정본과 번역의 검색 자동 채점",
+  "description": "극장일지와 항구 기록관 · 30/100문단 비교 및 유사도별 채점",
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
   "permissions": [
