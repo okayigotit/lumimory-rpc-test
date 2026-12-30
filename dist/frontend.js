@@ -9,13 +9,29 @@ export function setup(ctx){
  function btn(p,s,f){const x=control(p,'button',s);x.onclick=f;return x}
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.55;overflow-wrap:anywhere;color:inherit'
- el(root,'strong','08-C · 극장일지 검색 시험')
+ el(root,'strong','08-C 0.8.11 · 극장일지 검색 시험')
  el(root,'small','영어 정본 + 한국어 요약 30개 · 회상 단서 제외. 실제 대화와 08-B 기억은 읽지 않아요.')
  const mode=control(el(root,'label','시험 범위'),'select')
  el(mode,'option','빠른 시험 · 간접 12 + 무관 4').value='quick'
  el(mode,'option','전체 시험 · 136문항').value='full'
  mode.value='quick'
- const send=(action,data={})=>ctx.sendToBackend({action,...data})
+ let pending=null,timer,seq=0
+ const prefix=Date.now()+'-'+Math.random()+'-'
+ function send(action,data={}){
+  const request=prefix+(++seq)
+  pending=request
+  const failed=why=>{
+   if(disposed||pending!==request)return
+   pending=null;clearTimeout(timer);running=false;area.replaceChildren();lock(false)
+   info.textContent=why+(['run','next'].includes(action)?' · 전송 결과 미확인. 다시 승인하기 전에 미리보기를 확인하세요.':' · 08-C 탭을 다시 열고 무료 조회를 시도하세요.')
+  }
+  clearTimeout(timer)
+  timer=setTimeout(()=>failed('호스트 응답 시간 초과 · '+action),action==='list'?15000:60000)
+  try{
+   const result=ctx.sendToBackend({action,request,...data})
+   if(result?.catch)result.catch(()=>failed('호스트 전달 실패'))
+  }catch{failed('호스트 전달 실패')}
+ }
  const local=btn(root,'키워드만 채점 · 무료',()=>start('local'))
  const list=btn(root,'임베딩 연결 조회 · 무료',()=>start('list'))
  const conn=control(el(root,'label','임베딩 연결'),'select')
@@ -29,8 +45,9 @@ export function setup(ctx){
  function reset(){area.replaceChildren();lock(false);info.textContent='범위를 확인하고 다시 선택하세요.'}
  mode.onchange=conn.onchange=reset
  function start(action){
-  area.replaceChildren();lock(true);info.textContent='확인 중…'
-  send(action,{mode:mode.value,connection:conn.value})
+  if(action==='list'){conn.replaceChildren();conn.value=''}
+  area.replaceChildren();lock(true);info.textContent=action==='list'?'임베딩 연결 조회 중…':'확인 중…'
+  send(action,action==='list'?{}:{mode:mode.value,connection:conn.value})
  }
  function details(title){const d=el(area,'details');el(d,'summary',title);return d}
  function render(r){
@@ -69,7 +86,8 @@ export function setup(ctx){
   })
  }
  const off=ctx.onBackendMessage(m=>{
-  if(!m?.exam||disposed)return
+  if(!m?.exam||disposed||!pending||m.request!==pending)return
+  clearTimeout(timer);pending=null
   if(m.kind==='progress'){
    if(!running)return
    info.textContent=m.count+' / '+m.total+'건 저장 완료'
@@ -82,7 +100,7 @@ export function setup(ctx){
    conn.replaceChildren()
    for(const c of m.items)el(conn,'option',c.label).value=c.id
    conn.value=m.items[0]?.id??''
-   info.textContent=m.items.length?'연결을 선택하고 미리보기를 눌러 주세요.':'사용 가능한 연결이 없어요.'
+   info.textContent=m.note+(m.items.length?' · 연결을 선택하고 미리보기를 눌러 주세요.':' · 루미버스 임베딩 설정을 확인하세요.')
   }
   lock(false)
   if(m.kind==='preview'){
@@ -109,5 +127,5 @@ export function setup(ctx){
   if(m.kind==='stopped')info.textContent='중단했어요. 미리보기에서 남은 건수를 확인하세요.'
  })
  lock(false)
- return ()=>{disposed=true;off();tab.destroy()}
+ return ()=>{disposed=true;clearTimeout(timer);off();tab.destroy()}
 }

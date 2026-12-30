@@ -379,13 +379,28 @@ function unpack(row,size){
 }
 host.onFrontendMessage(async(m,user,session)=>{
  if(!m||!user||typeof m.action!=='string')return
- const send=data=>host.sendToFrontend({exam:true,...data},user,session?{frontendSessionId:session}:undefined)
+ const send=data=>host.sendToFrontend({exam:true,request:m.request,...data},user,session?{frontendSessionId:session}:undefined)
  if(busy.has(user))return send({kind:'busy'})
  busy.add(user)
  let p
  try{
   const {action}=m,api=host.embeddings,{load,save}=storage06(user)
-  const usable=async()=> (await api.listConnections({userId:user})).filter(c=>c.enabled&&c.model&&c.has_api_key!==false).map(c=>({...c}))
+  let note=''
+  const usable=async()=>{
+   require06(typeof api?.listConnections==='function','NO_API')
+   const all=await api.listConnections({userId:user})
+   require06(Array.isArray(all),'BAD_LIST')
+   let off=0,missing=0,key=0
+   const valid=[]
+   for(const c of all){
+    if(!c?.enabled){off++;continue}
+    if(!c.model){missing++;continue}
+    if(c.has_api_key===false){key++;continue}
+    valid.push({...c})
+   }
+   note=all.length?'등록 '+all.length+' · 사용 가능 '+valid.length+' · 비활성 '+off+' · 모델 없음 '+missing+' · 키 미확인 '+key:'이 계정의 임베딩 설정에 등록된 연결이 없어요.'
+   return valid
+  }
   if(action==='stop'){
    if(plans.get(user)?.session===session)plans.delete(user)
    return send({kind:'stopped'})
@@ -394,7 +409,7 @@ host.onFrontendMessage(async(m,user,session)=>{
    plans.delete(user)
    if(action==='local')return send({kind:'done',report:grade({items:questionsFor(m.mode),local:true,mode:m.mode,model:'로컬',started:Date.now(),calls:0},user)})
    const list=await usable()
-   if(action==='list')return send({kind:'list',items:list.map(c=>({id:c.id,label:[c.name,c.provider,c.model,formatLabel08(format08(c))].join(' · ')}))})
+   if(action==='list')return send({kind:'list',note,items:list.map(c=>({id:c.id,label:[c.name,c.provider,c.model,formatLabel08(format08(c))].join(' · ')}))})
    const c=list.find(x=>x.id===m.connection)
    require06(c,'CHANGED')
    const format=format08(c),sig=binding08(c),items=questionsFor(m.mode)
@@ -442,6 +457,6 @@ host.onFrontendMessage(async(m,user,session)=>{
   return send({kind:'progress',token:p.token,count:p.calls,total:p.todo.length})
  }catch(e){
   if(plans.get(user)?.session===session)plans.delete(user)
-  return send({kind:'error',calls:p?.session===session?p.calls:0,message:e.message==='STORAGE'?'저장 공간 또는 캐시를 확인하세요.':explain(e)})
+  return send({kind:'error',calls:p?.session===session?p.calls:0,message:e?.message==='NO_API'?'임베딩 API를 사용할 수 없어요. 08-C의 임베딩 권한을 확인하세요.':e?.message==='BAD_LIST'?'호스트의 임베딩 목록 형식을 확인하세요.':e?.message==='STORAGE'?'저장 공간 또는 캐시를 확인하세요.':explain(e)})
  }finally{busy.delete(user)}
 })
