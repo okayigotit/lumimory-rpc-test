@@ -1,12 +1,12 @@
 {
-  "name": "루미모리 08-C 검색 시험",
-  "identifier": "lm27_lab08c",
-  "version": "0.8.12",
+  "name": "루미모리 08-D 구조화 비교",
+  "identifier": "lm27_lab08d",
+  "version": "0.8.13",
   "author": "Lumimory",
-  "description": "극장일지와 항구 기록관 · 30/100문단 비교 및 유사도별 채점",
+  "description": "항구 기록관 20문단 · 네 가지 2차 기억 추출 방식 비교",
   "entry_backend": "dist/backend.js",
   "entry_frontend": "dist/frontend.js",
   "permissions": [
-    "embeddings"
+    "generation"
   ]
 }
