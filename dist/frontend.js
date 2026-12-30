@@ -3,6 +3,7 @@ function panel08(box,el,field,button,send,guard,before,query,results){
  let request=0
  const controls=el(box,'div')
  const pick=field(controls,'임베딩 연결','select')
+ const formatNote=el(controls,'small')
  const threshold=field(controls,'최저 코사인 점수 · 0~1')
  threshold.type='number';threshold.min='0';threshold.max='1';threshold.step='0.01';threshold.value='0'
  el(controls,'small','처음에는 0 이하만 제외해요. 관련·무관 검색의 문단별 점수를 비교해 이 연결의 기준을 조절하세요.')
@@ -12,6 +13,7 @@ function panel08(box,el,field,button,send,guard,before,query,results){
  function selected(){
   reset()
   const c=options.find(x=>x.id===pick.value)
+  formatNote.textContent=c?.formatLabel??''
   batch.disabled=!c?.batch;batch.checked=!!c?.batch
   threshold.value=String(c?.minScore??0)
  }
@@ -41,6 +43,11 @@ function panel08(box,el,field,button,send,guard,before,query,results){
    pick.value=m.items[0]?.id??'';selected()
    if(!m.items.length)el(area,'small','사용 가능한 임베딩 연결이 없어요.')
   }
+  if(m.formatLabel){
+   const c=options.find(x=>x.id===pick.value)
+   if(c)c.formatLabel=m.formatLabel
+   formatNote.textContent=m.formatLabel
+  }
   if(m.kind==='probePlan'){
    el(area,'strong',m.model+' · 예문 3개 묶음 1회 + 단건 3회 · 최대 4회 과금 가능')
    for(const t of m.samples)el(area,'p',t)
@@ -58,7 +65,7 @@ function panel08(box,el,field,button,send,guard,before,query,results){
   }
   if(m.kind==='plan08'){
    el(area,'p',m.model+' · 새 문서 '+m.documents+'건 + 질문 '+m.questions+'건 · '+(m.width>1?'최대 8건씩':'단건')+' · 최대 '+m.count+'회 요청, 과금 가능')
-   if(m.format)el(area,'small','Gemini Embedding 2 검색 형식 v1 · 기존 무접두어 색인과 분리해요. 새 문서는 승인 후 다시 임베딩돼요.')
+   if(m.format)el(area,'small','입력 형식별로 색인을 분리해요. 새 문서는 승인 후 임베딩돼요.')
    const details=el(area,'details')
    details.style.whiteSpace='pre-wrap'
    el(details,'summary','외부로 보낼 내용 확인')
@@ -166,7 +173,7 @@ export function setup(ctx){
  }
  const root=el(tab.root,'div')
  root.style.cssText='display:grid;gap:12px;padding:16px;line-height:1.6;color:inherit;overflow-wrap:anywhere'
- el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.8':'06 · 기억 모델 연결 · 0.6.5')
+ el(root,'strong',longLab?'08-B · 통합 검색 · 0.8.9':'06 · 기억 모델 연결 · 0.6.5')
  el(root,'div',longLab?'직접 넣은 글만 사용해요. 승인한 글은 외부 모델에 전송되고 원문과 기억이 서버 계정에 저장돼요. 시험용 글로 시작하세요.':'루미버스에 등록된 연결을 사용해요. 실제 대화와 기억은 읽지 않아요. 설정 확인은 무료예요.')
  const send=(action,opts={})=>ctx.sendToBackend({action,...opts})
  function style(x){

@@ -1435,19 +1435,19 @@ async function legacyKey08(user,id,load){
  return found
 }
 
+const embeddingFormats08=new Map([["gemini-embedding-2",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["gemini-embedding-2-preview",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["models/gemini-embedding-2",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["models/gemini-embedding-2-preview",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["google/gemini-embedding-2",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["google/gemini-embedding-2-preview",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["publishers/google/models/gemini-embedding-2",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}],["publishers/google/models/gemini-embedding-2-preview",{"key":"gemini-embedding-2-search-v1","label":"Gemini Embedding 2 검색 형식 v1","query":"task: search result | query: {text}","passage":"title: none | text: {text}"}]]);
 
 
 const tickets08=new Map()
 
 
-function format08(c){
- return /^(?:(?:google|models|publishers\/google\/models)\/)?gemini-embedding-2(?:-preview)?$/i.test(c.model.trim())
-  ?'gemini-embedding-2-search-v1':null
-}
+function format08(c){return embeddingFormats08.get(c.model.trim().toLowerCase())??null}
+function formatLabel08(format){return format?.label??'전용 형식 없음'}
 function input08(format,type,text){
  if(!format)return text
- const prefix=type==='query'?'task: search result | query: ':'title: none | text: '
- return text.trimStart().startsWith(prefix)?text:prefix+text
+ const [prefix,suffix]=format[type].split('{text}')
+ if((!prefix||text.trimStart().startsWith(prefix))&&(!suffix||text.trimEnd().endsWith(suffix)))return text
+ return prefix+text+suffix
 }
 async function hybrid08(user,m,load,save,session){
  const api=host.embeddings
@@ -1465,7 +1465,7 @@ async function hybrid08(user,m,load,save,session){
   const items=[]
   for(const c of await usable()){
    const pref=await settings08(c,load,save)
-   items.push({id:c.id,label:[c.name,c.provider,c.model].join(' · '),batch:!!pref.size,minScore:pref.minScore})
+   items.push({id:c.id,formatLabel:formatLabel08(format08(c)),label:[c.name,c.provider,c.model].join(' · '),batch:!!pref.size,minScore:pref.minScore})
   }
   return {kind:'options08',...base,items}
  }
@@ -1492,7 +1492,7 @@ async function hybrid08(user,m,load,save,session){
   }
   const format=format08(c)
   const identity=[1,user,root.id,c.id,c.provider,c.model,c.dimensions]
-  if(format)identity.push(format)
+  if(format)identity.push(format.key)
   let key=await digest06(identity)
   let path='lm07/i8-'+key+'.json'
   let file=await load(path)
@@ -1530,7 +1530,7 @@ async function hybrid08(user,m,load,save,session){
    const token=crypto.randomUUID()
    tickets08.set(user,{token,session,probe:false,width,limit:count,params:{...base,query,cutoff,connection,minScore,batch:p.batch},sig:binding08(c),stamp,until:Date.now()+300000})
    return {...base,kind:'plan08',token,count,questions,width,documents:missing.length,model:c.model,
-    format,inputs,pending:state.pending}
+    format:format?.key??null,formatLabel:formatLabel08(format),inputs,pending:state.pending}
   }
   if(state.pending&&count&&m.ack!==true)throw Error('PLAN')
   if(pref.minScore!==minScore)await save(pref.path,{...pref,minScore})
@@ -1563,7 +1563,7 @@ async function hybrid08(user,m,load,save,session){
    const w=norm(unpackVector(state.docs[r.hash],'i8',state.size))
    return {id:r.id,revision:r.revision,score:Math.min(1,Math.max(-1,w.reduce((s,x,i)=>s+x*v[i],0)))}
   }).sort((a,b)=>b.score-a.score)
-  return {...base,kind:'hits',scores:order,minScore,hits:core.search(access,query,5,order.filter(r=>r.score>0&&r.score>=minScore)),
+  return {...base,kind:'hits',formatLabel:formatLabel08(format),scores:order,minScore,hits:core.search(access,query,5,order.filter(r=>r.score>0&&r.score>=minScore)),
    note:'BM25 + Int8 · RRF · '+state.size+'차원 · 문서 '+missing.length+'건 갱신 · 호스트 요청 '+calls+'회'+(calls?' · 과금 미확인':'')}
  }catch(e){
   return local(explain(e)+' · 호스트 요청 '+calls+'회'+(calls?' · 과금 미확인, 자동 재시도 안 함':''))
@@ -1574,7 +1574,7 @@ function binding08(c){
 }
 async function settings08(c,load,save){
  const path='lm07/embed-'+await digest06(c.id)+'.json',key=await digest(binding08(c))
- const old=await load(path),format=format08(c)
+ const old=await load(path),format=format08(c)?.key??null
  if(old?.key===key&&(old.format??null)===format)return {...old,path}
  const pref={path,key,size:0,minScore:old?.key===key?old.minScore:0}
  if(format)pref.format=format
@@ -1615,7 +1615,7 @@ async function probe08(user,base,session,connection,ticket,usable,load,save){
  if(!ticket){
   const token=crypto.randomUUID()
   tickets08.set(user,{token,session,probe:true,params:{...base,connection},sig:binding08(c),until:Date.now()+300000})
-  return {...base,kind:'probePlan',token,model:c.model,samples}
+  return {...base,kind:'probePlan',token,model:c.model,formatLabel:formatLabel08(format),samples}
  }
  let calls=0
  await save(pref.path,{...pref,size:0})
